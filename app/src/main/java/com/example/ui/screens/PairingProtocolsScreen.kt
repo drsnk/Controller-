@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
+import androidx.compose.material.icons.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -93,11 +97,28 @@ fun PairingProtocolsScreen(
         mutableStateOf(telemetry.udpTargetPort.toString())
     }
 
+    val discoverableLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        onRefreshBluetooth()
+    }
+
+    val launchDiscoverableAndRegisterHid = {
+        onRegisterBluetoothHid()
+        try {
+            val discoverableIntent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
+            }
+            discoverableLauncher.launch(discoverableIntent)
+        } catch (_: Exception) {
+        }
+    }
+
     val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         onRefreshBluetooth()
-        onRegisterBluetoothHid()
+        launchDiscoverableAndRegisterHid()
     }
 
     Column(
@@ -170,23 +191,24 @@ fun PairingProtocolsScreen(
                             color = InkPrimary
                         )
                         Text(
-                            text = "Advertised Name: '${telemetry.hidCompatibilityProfile.sdpDeviceName}' • Subclass 0x%02X".format(
-                                telemetry.hidCompatibilityProfile.subclassByte.toInt() and 0xFF
-                            ),
+                            text = "Advertised Name: '${telemetry.hidCompatibilityProfile.sdpDeviceName}' • ${if (telemetry.bluetoothDiscoverable) "VISIBLE TO iPAD" else "TAP PAIR HID TO MAKE VISIBLE"}",
                             fontFamily = SpaceGroteskFamily,
-                            fontSize = 12.sp,
-                            color = InkSecondary
+                            fontSize = 11.sp,
+                            color = if (telemetry.bluetoothDiscoverable) LedOnlineGreen else InkSecondary
                         )
                     }
                 }
 
-                // Refresh Bluetooth State button
+                // Refresh & Rescan Bluetooth State button
                 Box(
                     modifier = Modifier
                         .size(40.dp)
                         .neumorphicRaised(cornerRadius = 20.dp, elevation = 3.dp)
                         .clip(CircleShape)
-                        .clickable { onRefreshBluetooth() }
+                        .clickable {
+                            onRefreshBluetooth()
+                            onRegisterBluetoothHid()
+                        }
                         .testTag("refresh_bt_button"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -207,7 +229,7 @@ fun PairingProtocolsScreen(
                 onSelect = { idx -> onSetHidCompatibilityProfile(compatModes[idx]) }
             )
 
-            // Runtime Bluetooth Permission & SDP Registration Action Button
+            // Runtime Bluetooth Permission, SDP Registration & 300s Discoverable Action Buttons
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -232,7 +254,7 @@ fun PairingProtocolsScreen(
                                     )
                                 )
                             } else {
-                                onRegisterBluetoothHid()
+                                launchDiscoverableAndRegisterHid()
                             }
                         }
                         .testTag("register_bt_hid_button"),
@@ -249,7 +271,11 @@ fun PairingProtocolsScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = if (telemetry.hidAppRegistered) "BROADCASTING HID" else "PAIR HID",
+                            text = if (telemetry.hidAppRegistered && telemetry.bluetoothDiscoverable) {
+                                "VISIBLE ON iPAD"
+                            } else {
+                                "PAIR HID (300s)"
+                            },
                             fontFamily = SpaceGroteskFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp,
@@ -258,19 +284,96 @@ fun PairingProtocolsScreen(
                         )
                     }
                 }
+
+                // Explicit 300s Bluetooth Inquiry Visibility Trigger
+                Box(
+                    modifier = Modifier
+                        .height(44.dp)
+                        .neumorphicRaised(
+                            cornerRadius = 22.dp,
+                            elevation = 4.dp,
+                            accentFill = if (telemetry.bluetoothDiscoverable) LedOnlineGreen else null
+                        )
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable {
+                            if (!telemetry.bluetoothPermissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                bluetoothPermissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.BLUETOOTH_CONNECT,
+                                        Manifest.permission.BLUETOOTH_ADVERTISE,
+                                        Manifest.permission.BLUETOOTH_SCAN
+                                    )
+                                )
+                            } else {
+                                launchDiscoverableAndRegisterHid()
+                            }
+                        }
+                        .padding(horizontal = 14.dp)
+                        .testTag("bt_discoverable_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Visibility,
+                            contentDescription = "Make Visible 300s",
+                            tint = if (telemetry.bluetoothDiscoverable) Color.Black else accent.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (telemetry.bluetoothDiscoverable) "VISIBLE" else "300s SCAN",
+                            fontFamily = SpaceGroteskFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            color = if (telemetry.bluetoothDiscoverable) Color.Black else InkPrimary
+                        )
+                    }
+                }
             }
 
-            // Bonded Bluetooth Hosts List (iPad / PC)
-            if (telemetry.pairedBtHosts.isNotEmpty()) {
-                Text(
-                    text = "BONDED BLUETOOTH HOSTS (${telemetry.pairedBtHosts.size})",
-                    fontFamily = SpaceGroteskFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp,
-                    letterSpacing = 0.8.sp,
-                    color = InkSecondary
-                )
-                telemetry.pairedBtHosts.forEach { btHost ->
+            // Combined Bonded + Nearby Discovered Bluetooth Hosts List (iPad / PC)
+            val allBtHosts = remember(telemetry.pairedBtHosts, telemetry.nearbyBtHosts) {
+                (telemetry.pairedBtHosts + telemetry.nearbyBtHosts).distinctBy { it.address }
+            }
+
+            if (allBtHosts.isNotEmpty() || telemetry.isScanningNearby) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "iPAD & BLUETOOTH HOSTS (${allBtHosts.size})",
+                        fontFamily = SpaceGroteskFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        letterSpacing = 0.8.sp,
+                        color = InkSecondary
+                    )
+                    if (telemetry.isScanningNearby) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.BluetoothSearching,
+                                contentDescription = "Scanning",
+                                tint = accent.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "SCANNING NEARBY...",
+                                fontFamily = SpaceGroteskFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                                color = accent.primary
+                            )
+                        }
+                    }
+                }
+                allBtHosts.forEach { btHost ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -289,14 +392,18 @@ fun PairingProtocolsScreen(
                                 color = InkPrimary
                             )
                             Text(
-                                text = "MAC ${btHost.address}",
+                                text = "${if (btHost.isBonded) "BONDED" else "NEARBY"} • MAC ${btHost.address}",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 11.sp,
                                 color = InkSecondary
                             )
                         }
                         Text(
-                            text = if (btHost.isConnected) "LINKED" else "CONNECT HID",
+                            text = when {
+                                btHost.isConnected -> "LINKED"
+                                btHost.isBonded -> "CONNECT HID"
+                                else -> "PAIR & CONNECT"
+                            },
                             fontFamily = SpaceGroteskFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp,

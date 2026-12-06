@@ -8,9 +8,17 @@ import android.bluetooth.BluetoothHidDeviceAppQosSettings
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.BluetoothLeAdvertiser
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.ParcelUuid
 import androidx.core.content.ContextCompat
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -40,7 +48,8 @@ data class DiscoveredBtHost(
     val name: String,
     val address: String,
     val isConnected: Boolean,
-    val isHidRegistered: Boolean
+    val isHidRegistered: Boolean,
+    val isBonded: Boolean = true
 )
 
 data class TransportTelemetryState(
@@ -51,11 +60,15 @@ data class TransportTelemetryState(
     val bluetoothSupported: Boolean = false,
     val bluetoothEnabled: Boolean = false,
     val bluetoothPermissionGranted: Boolean = false,
+    val bluetoothDiscoverable: Boolean = false,
+    val isScanningNearby: Boolean = false,
+    val bleHidAdvertising: Boolean = false,
     val bluetoothAdapterName: String = "Xbox Wireless Controller",
     val hidAppRegistered: Boolean = false,
     val connectedBtHostName: String? = null,
     val connectedBtHostAddress: String? = null,
     val pairedBtHosts: List<DiscoveredBtHost> = emptyList(),
+    val nearbyBtHosts: List<DiscoveredBtHost> = emptyList(),
     val udpTargetHostIp: String = "192.168.1.100",
     val udpTargetPort: Int = 27015,
     val udpSocketReady: Boolean = true,
@@ -71,9 +84,9 @@ data class TransportTelemetryState(
 )
 
 /**
- * Handles both native Android BluetoothHidDevice (API 28+) Gamepad HID profile registration
- * (including iPadOS `GCController` / Xbox Wireless HID 8-way Hat Switch compatibility)
- * AND non-blocking Wi-Fi UDP datagram transmission with sub-2ms local loop telemetry.
+ * Handles native Android BluetoothHidDevice (API 28+) Gamepad HID profile registration,
+ * Classic Bluetooth Inquiry Scan discoverability, BLE 0x1812 HID service beacon,
+ * two-way iPad/PC discovery & bonding, and non-blocking Wi-Fi UDP datagram transmission.
  */
 class ControllerTransportEngine(private val context: Context) {
 
@@ -86,6 +99,10 @@ class ControllerTransportEngine(private val context: Context) {
 
     private var hidDeviceProfile: BluetoothHidDevice? = null
     private var activeBtHostDevice: BluetoothDevice? = null
+    private var pendingBondConnectAddress: String? = null
+    private var bleAdvertiser: BluetoothLeAdvertiser? = null
+    private var receiverRegistered = false
+    private val discoveredDevicesMap = LinkedHashMap<String, DiscoveredBtHost>()
     private val hidExecutor = Executors.newSingleThreadExecutor()
 
     private var udpSocket: DatagramSocket? = null
@@ -98,9 +115,122 @@ class ControllerTransportEngine(private val context: Context) {
     private val _telemetry = MutableStateFlow(TransportTelemetryState())
     val telemetry: StateFlow<TransportTelemetryState> = _telemetry.asStateFlow()
 
+    private val bleAdvertiseCallback = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+            _telemetry.value = _telemetry.value.copy(bleHidAdvertising = true)
+        }
+
+        override fun onStartFailure(errorCode: Int) {
+            _telemetry.value = _telemetry.value.copy(bleHidAdvertising = false)
+        }
+    }
+
+    private val bluetoothBroadcastReceiver = object : BroadcastReceiver() {
+        @SuppressLint("MissingPermission")
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            when (action) {
+                BluetoothDevice.ACTION_FOUND -> {
+                    val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    }
+                    if (device != null && hasBluetoothPermissions()) {
+                        val addr = device.address ?: return
+                        val devName = try {
+                            device.name?.takeIf { it.isNotBlank() }
+                        } catch (_: Exception) {
+                            null
+                        } ?: "Host (${addr.takeLast(5)})"
+                        val bonded = try {
+                            device.bondState == BluetoothDevice.BOND_BONDED
+                        } catch (_: Exception) {
+                            false
+                        }
+                        discoveredDevicesMap[addr] = DiscoveredBtHost(
+                            name = devName,
+                            address = addr,
+                            isConnected = activeBtHostDevice?.address == addr,
+                            isHidRegistered = _telemetry.value.hidAppRegistered,
+                            isBonded = bonded
+                        )
+                        _telemetry.value = _telemetry.value.copy(
+                            nearbyBtHosts = discoveredDevicesMap.values.toList()
+                        )
+                    }
+                }
+
+                BluetoothAdapter.ACTION_DISCOVERY_STARTED -> {
+                    _telemetry.value = _telemetry.value.copy(isScanningNearby = true)
+                }
+
+                BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                    _telemetry.value = _telemetry.value.copy(isScanningNearby = false)
+                }
+
+                BluetoothAdapter.ACTION_SCAN_MODE_CHANGED -> {
+                    val mode = intent.getIntExtra(
+                        BluetoothAdapter.EXTRA_SCAN_MODE,
+                        BluetoothAdapter.SCAN_MODE_NONE
+                    )
+                    val discoverable = mode == BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE
+                    _telemetry.value = _telemetry.value.copy(bluetoothDiscoverable = discoverable)
+                }
+
+                BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
+                    val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    }
+                    val bondState = intent.getIntExtra(
+                        BluetoothDevice.EXTRA_BOND_STATE,
+                        BluetoothDevice.BOND_NONE
+                    )
+                    refreshBluetoothState()
+                    if (device != null &&
+                        bondState == BluetoothDevice.BOND_BONDED &&
+                        (pendingBondConnectAddress == null || pendingBondConnectAddress == device.address)
+                    ) {
+                        pendingBondConnectAddress = null
+                        try {
+                            hidDeviceProfile?.connect(device)
+                            activeBtHostDevice = device
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     init {
+        registerBluetoothReceiverIfNeeded()
         refreshBluetoothState()
         startHighFrequencyDispatchLoop()
+    }
+
+    private fun registerBluetoothReceiverIfNeeded() {
+        if (receiverRegistered) return
+        try {
+            val filter = IntentFilter().apply {
+                addAction(BluetoothDevice.ACTION_FOUND)
+                addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED)
+                addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+                addAction(BluetoothAdapter.ACTION_SCAN_MODE_CHANGED)
+                addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(bluetoothBroadcastReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                context.registerReceiver(bluetoothBroadcastReceiver, filter)
+            }
+            receiverRegistered = true
+        } catch (_: Exception) {
+        }
     }
 
     fun hasBluetoothPermissions(): Boolean {
@@ -137,6 +267,16 @@ class ControllerTransportEngine(private val context: Context) {
             _telemetry.value.hidCompatibilityProfile.sdpDeviceName
         }
 
+        val discoverable = if (supported && enabled && granted) {
+            try {
+                bluetoothAdapter?.scanMode == BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE
+            } catch (_: SecurityException) {
+                false
+            }
+        } else {
+            false
+        }
+
         val bondedHosts = if (supported && enabled && granted) {
             try {
                 bluetoothAdapter?.bondedDevices?.map { device ->
@@ -144,7 +284,8 @@ class ControllerTransportEngine(private val context: Context) {
                         name = device.name ?: "Host (${device.address.takeLast(5)})",
                         address = device.address,
                         isConnected = activeBtHostDevice?.address == device.address,
-                        isHidRegistered = _telemetry.value.hidAppRegistered
+                        isHidRegistered = _telemetry.value.hidAppRegistered,
+                        isBonded = true
                     )
                 }.orEmpty()
             } catch (_: SecurityException) {
@@ -158,9 +299,53 @@ class ControllerTransportEngine(private val context: Context) {
             bluetoothSupported = supported,
             bluetoothEnabled = enabled,
             bluetoothPermissionGranted = granted,
+            bluetoothDiscoverable = discoverable,
             bluetoothAdapterName = currentAdapterName,
-            pairedBtHosts = bondedHosts
+            pairedBtHosts = bondedHosts,
+            nearbyBtHosts = discoveredDevicesMap.values.toList()
         )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startBleHidAdvertising() {
+        if (!hasBluetoothPermissions() || bluetoothAdapter?.isEnabled != true) return
+        try {
+            val advertiser = bluetoothAdapter.bluetoothLeAdvertiser ?: return
+            bleAdvertiser = advertiser
+            try {
+                advertiser.stopAdvertising(bleAdvertiseCallback)
+            } catch (_: Exception) {
+            }
+            val settings = AdvertiseSettings.Builder()
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+                .setConnectable(true)
+                .setTimeout(0)
+                .build()
+
+            // 0x1812 = Official Bluetooth SIG Human Interface Device (HID) Service UUID
+            val hidUuid = ParcelUuid.fromString("00001812-0000-1000-8000-00805f9b34fb")
+            val data = AdvertiseData.Builder()
+                .setIncludeDeviceName(true)
+                .addServiceUuid(hidUuid)
+                .build()
+
+            advertiser.startAdvertising(settings, data, bleAdvertiseCallback)
+        } catch (_: Exception) {
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun scanForNearbyBluetoothHosts() {
+        if (!hasBluetoothPermissions() || bluetoothAdapter?.isEnabled != true) return
+        try {
+            if (bluetoothAdapter.isDiscovering) {
+                bluetoothAdapter.cancelDiscovery()
+            }
+            bluetoothAdapter.startDiscovery()
+            _telemetry.value = _telemetry.value.copy(isScanningNearby = true)
+        } catch (_: Exception) {
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -187,13 +372,13 @@ class ControllerTransportEngine(private val context: Context) {
         refreshBluetoothState()
         val adapter = bluetoothAdapter ?: run {
             _telemetry.value = _telemetry.value.copy(
-                statusNote = "Bluetooth hardware adapter unavailable on this emulator; UDP Direct Bridge active."
+                statusNote = "Bluetooth hardware adapter unavailable; UDP Direct Bridge active."
             )
             return
         }
         if (!hasBluetoothPermissions()) {
             _telemetry.value = _telemetry.value.copy(
-                statusNote = "Grant Bluetooth Connect & Advertise permissions to register HID Gamepad SDP."
+                statusNote = "Grant Bluetooth permissions to register HID Gamepad SDP."
             )
             return
         }
@@ -210,6 +395,10 @@ class ControllerTransportEngine(private val context: Context) {
             adapter.name = compatProfile.sdpDeviceName
         } catch (_: Exception) {
         }
+
+        // Start BLE 0x1812 HID service beacon + start discovery for nearby iPads/PCs
+        startBleHidAdvertising()
+        scanForNearbyBluetoothHosts()
 
         try {
             hidDeviceProfile?.unregisterApp()
@@ -256,7 +445,7 @@ class ControllerTransportEngine(private val context: Context) {
                                             connectedBtHostName = pluggedDevice?.name,
                                             connectedBtHostAddress = pluggedDevice?.address,
                                             statusNote = if (registered) {
-                                                "BT HID Registered as '${activeCompat.sdpDeviceName}' (${activeCompat.shortBadge})"
+                                                "BT HID Registered as '${activeCompat.sdpDeviceName}'"
                                             } else {
                                                 "Bluetooth HID Gamepad unregistered"
                                             }
@@ -278,7 +467,7 @@ class ControllerTransportEngine(private val context: Context) {
                                             connectedBtHostName = if (connected) device?.name else null,
                                             connectedBtHostAddress = if (connected) device?.address else null,
                                             statusNote = if (connected) {
-                                                "Linked to ${device?.name ?: device?.address} (${activeCompat.shortBadge})"
+                                                "Linked to ${device?.name ?: device?.address}"
                                             } else {
                                                 "BT HID Host state changed ($state)"
                                             }
@@ -311,11 +500,36 @@ class ControllerTransportEngine(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun connectToPairedBtHost(address: String) {
         if (!hasBluetoothPermissions() || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        try {
+            if (bluetoothAdapter?.isDiscovering == true) {
+                bluetoothAdapter.cancelDiscovery()
+            }
+        } catch (_: Exception) {
+        }
+
         val device = try {
             bluetoothAdapter?.getRemoteDevice(address)
         } catch (_: Exception) {
             null
         } ?: return
+
+        // If the target host (e.g. iPad) is not bonded yet, initiate bonding first and auto-connect HID once bonded
+        val isBonded = try {
+            device.bondState == BluetoothDevice.BOND_BONDED
+        } catch (_: Exception) {
+            false
+        }
+        if (!isBonded) {
+            pendingBondConnectAddress = address
+            try {
+                device.createBond()
+            } catch (_: Exception) {
+            }
+            if (hidDeviceProfile == null) {
+                registerBluetoothHidGamepad()
+            }
+            return
+        }
 
         val hid = hidDeviceProfile
         if (hid != null) {
