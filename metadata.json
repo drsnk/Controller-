@@ -1,0 +1,6 @@
+{
+  "name": "TactilePad",
+  "description": "Low-latency Bluetooth HID and UDP PC gamepad controller with customizable neumorphic button layouts and real-time input mapping.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

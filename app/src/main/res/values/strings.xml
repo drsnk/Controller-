@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">TactilePad</string>
+    <string name="tab_controller">Deck</string>
+    <string name="tab_layout_studio">Layout Studio</string>
+    <string name="tab_pairing">Protocols &amp; Link</string>
+    <string name="tab_telemetry">Input Matrix</string>
+    <string name="status_connected">LINKED • BT HID / UDP</string>
+    <string name="status_ready">READY • LOCAL ENGINE</string>
+    <string name="mode_play">PLAY</string>
+    <string name="mode_edit">EDIT</string>
+    <string name="polling_rate_label">POLLING RATE</string>
+    <string name="latency_label">LATENCY</string>
+    <string name="packet_rate_label">REPORT FPS</string>
+    <string name="add_control_button">Add Control</string>
+    <string name="reset_layout_button">Reset Deck</string>
+    <string name="bluetooth_hid_title">Bluetooth HID Gamepad Profile</string>
+    <string name="udp_direct_title">Ultra-Low Latency Wi-Fi UDP Bridge</string>
+    <string name="macro_engine_title">Real-Time Input Mapping &amp; Curves</string>
+</resources>
