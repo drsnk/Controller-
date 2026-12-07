@@ -1108,6 +1108,7 @@ fun resolveHardwareIconForButton(
     binding: PcInputBinding?
 ): androidx.compose.ui.graphics.vector.ImageVector? {
     val clean = label.trim().lowercase()
+    if (clean.contains("+")) return null
     return when {
         binding == PcInputBinding.DPAD_UP || clean == "up" -> Icons.Default.KeyboardArrowUp
         binding == PcInputBinding.DPAD_DOWN || clean == "down" -> Icons.Default.KeyboardArrowDown
@@ -1144,8 +1145,10 @@ fun TactileKeycapButton(
     val resolvedColor = customColor ?: accent.primary
     val haptics = LocalHapticFeedback.current
     val iconVector = resolveHardwareIconForButton(label, binding)
-    val isToggleButton = binding == PcInputBinding.TOGGLE_TURBO ||
-        binding == PcInputBinding.TOGGLE_AIM_ASSIST
+    val isToggleButton = !label.contains("+") && (
+        binding == PcInputBinding.TOGGLE_TURBO ||
+            binding == PcInputBinding.TOGGLE_AIM_ASSIST
+        )
 
     val pointerModifier = Modifier.pointerInput(isEditMode) {
         if (!isEditMode) {
@@ -1209,8 +1212,13 @@ fun TactileKeycapButton(
                             text = label,
                             fontFamily = SpaceGroteskFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = if (isPressed) Color.White else InkPrimary
+                            fontSize = when {
+                                label.length > 6 -> 9.sp
+                                label.length > 3 -> 11.sp
+                                else -> 14.sp
+                            },
+                            color = if (isPressed) Color.White else InkPrimary,
+                            maxLines = 1
                         )
                     }
                 }
@@ -1258,9 +1266,10 @@ fun TactileKeycapButton(
                             text = label,
                             fontFamily = SpaceGroteskFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
-                            letterSpacing = 0.8.sp,
-                            color = if (isPressed) Color.White else InkPrimary
+                            fontSize = if (label.length > 6) 9.sp else 11.sp,
+                            letterSpacing = 0.6.sp,
+                            color = if (isPressed) Color.White else InkPrimary,
+                            maxLines = 1
                         )
                     }
                     Box(
@@ -1330,8 +1339,13 @@ fun TactileKeycapButton(
                             text = label,
                             fontFamily = SpaceGroteskFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            color = if (isPressed) Color.White else InkPrimary
+                            fontSize = when {
+                                label.length > 6 -> 9.sp
+                                label.length > 3 -> 11.sp
+                                else -> 12.sp
+                            },
+                            color = if (isPressed) Color.White else InkPrimary,
+                            maxLines = 1
                         )
                     }
                 }
@@ -1339,7 +1353,7 @@ fun TactileKeycapButton(
         }
 
         else -> {
-            // KEYCAP_SOLID (supports square action buttons, icon buttons, wide bars like "Xbox", and large corner pads like "L1"/"R1")
+            // KEYCAP_SOLID (supports square action buttons, icon buttons, combo buttons, wide bars like "Xbox", and large corner pads like "L1"/"R1")
             val keyW = 56.dp * widthScale.coerceIn(0.6f, 3.0f)
             val keyH = 56.dp * heightScale.coerceIn(0.6f, 2.2f)
             val isLargePad = widthScale >= 1.8f && heightScale >= 1.2f
@@ -1418,6 +1432,7 @@ fun TactileKeycapButton(
                             fontWeight = FontWeight.Bold,
                             fontSize = when {
                                 isLargePad -> 20.sp
+                                label.length > 6 -> 9.sp
                                 label.length > 3 -> 11.sp
                                 else -> 15.sp
                             },

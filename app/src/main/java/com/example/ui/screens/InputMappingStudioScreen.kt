@@ -313,6 +313,13 @@ fun InputMappingStudioScreen(
 
             widgets.forEach { widget ->
                 val isExpanded = expandedWidgetId == widget.id
+                val currentComboList = widget.resolvedComboBindings
+                val isStickOrDialOrFader = widget.resolvedType == com.example.data.ControlWidgetType.THUMB_JOYSTICK ||
+                    widget.resolvedType == com.example.data.ControlWidgetType.TOUCH_TRACKPAD ||
+                    widget.resolvedType == com.example.data.ControlWidgetType.DPAD_CROSS ||
+                    widget.resolvedType == com.example.data.ControlWidgetType.ROTARY_ENCODER ||
+                    widget.resolvedType == com.example.data.ControlWidgetType.ANALOG_FADER
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -344,24 +351,24 @@ fun InputMappingStudioScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = widget.label.take(4),
+                                    text = widget.label.take(5),
                                     fontFamily = SpaceGroteskFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp,
+                                    fontSize = if (widget.label.length > 3) 9.sp else 11.sp,
                                     color = Color.White
                                 )
                             }
 
                             Column {
                                 Text(
-                                    text = "${widget.label} • ${widget.resolvedType.displayName}",
+                                    text = "${widget.label} • ${if (widget.isComboButton) "Combo (${currentComboList.size} Buttons)" else widget.resolvedType.displayName}",
                                     fontFamily = SpaceGroteskFamily,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp,
                                     color = InkPrimary
                                 )
                                 Text(
-                                    text = "Target: ${widget.resolvedBinding.displayName} • Pos (${(widget.normX * 100).roundToInt()}%, ${(widget.normY * 100).roundToInt()}%)",
+                                    text = "Target: ${widget.comboDisplaySummary} • Pos (${(widget.normX * 100).roundToInt()}%, ${(widget.normY * 100).roundToInt()}%)",
                                     fontFamily = JetBrainsMonoFamily,
                                     fontSize = 10.sp,
                                     color = InkSecondary
@@ -373,6 +380,22 @@ fun InputMappingStudioScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            if (widget.isComboButton) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(accent.primary.copy(alpha = 0.22f))
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "COMBO",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 9.sp,
+                                        color = accent.primary
+                                    )
+                                }
+                            }
                             if (widget.turboEnabled) {
                                 Box(
                                     modifier = Modifier
@@ -390,7 +413,7 @@ fun InputMappingStudioScreen(
                                 }
                             }
                             Text(
-                                text = if (isExpanded) "CLOSE" else "REMAP",
+                                text = if (isExpanded) "DONE" else "COMBO / REMAP",
                                 fontFamily = SpaceGroteskFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.sp,
@@ -400,14 +423,29 @@ fun InputMappingStudioScreen(
                     }
 
                     if (isExpanded) {
+                        if (!isStickOrDialOrFader) {
+                            Text(
+                                text = "TAP MULTIPLE BUTTONS TO COMBINE INTO ONE BUTTON (${widget.comboDisplaySummary})",
+                                fontFamily = SpaceGroteskFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                                letterSpacing = 0.7.sp,
+                                color = accent.primary
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            PcInputBinding.entries.forEach { binding ->
-                                val active = binding == widget.resolvedBinding
+                            val options = if (isStickOrDialOrFader) {
+                                PcInputBinding.entries
+                            } else {
+                                PcInputBinding.combinableBindings
+                            }
+                            options.forEach { binding ->
+                                val active = currentComboList.contains(binding)
                                 Box(
                                     modifier = Modifier
                                         .height(32.dp)
@@ -418,21 +456,40 @@ fun InputMappingStudioScreen(
                                         )
                                         .clip(RoundedCornerShape(16.dp))
                                         .clickable {
-                                            onUpdateWidget(
-                                                widget.copy(
-                                                    bindingCode = binding.code,
-                                                    label = binding.shortTag
+                                            if (isStickOrDialOrFader) {
+                                                onUpdateWidget(
+                                                    widget.copy(
+                                                        bindingCode = binding.code,
+                                                        label = binding.shortTag
+                                                    )
                                                 )
-                                            )
+                                            } else {
+                                                val updatedList = currentComboList.toMutableList()
+                                                if (updatedList.contains(binding)) {
+                                                    if (updatedList.size > 1) {
+                                                        updatedList.remove(binding)
+                                                    }
+                                                } else {
+                                                    updatedList.removeAll { !it.isCombinableButton }
+                                                    updatedList.add(binding)
+                                                }
+                                                onUpdateWidget(
+                                                    widget.copy(
+                                                        bindingCode = PcInputBinding.encodeComboCodes(updatedList),
+                                                        label = PcInputBinding.formatComboLabel(updatedList),
+                                                        subLabel = if (updatedList.size > 1) "COMBO" else widget.subLabel
+                                                    )
+                                                )
+                                            }
                                         }
                                         .padding(horizontal = 10.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "${binding.shortTag} (${binding.displayName})",
+                                        text = binding.shortTag,
                                         fontFamily = SpaceGroteskFamily,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 10.sp,
+                                        fontSize = 11.sp,
                                         color = if (active) Color.White else InkPrimary
                                     )
                                 }

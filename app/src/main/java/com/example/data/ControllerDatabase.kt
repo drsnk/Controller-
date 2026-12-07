@@ -28,8 +28,14 @@ interface ControllerDao {
     @Query("UPDATE controller_profiles SET isActive = (id = :activeId)")
     suspend fun setActiveProfileId(activeId: Int)
 
+    @Query("DELETE FROM controller_profiles WHERE id != :keepId")
+    suspend fun deleteOtherProfiles(keepId: Int)
+
     @Query("SELECT * FROM control_widgets WHERE profileId = :profileId ORDER BY id ASC")
     fun observeWidgetsForProfile(profileId: Int): Flow<List<ControlWidgetEntity>>
+
+    @Query("SELECT * FROM control_widgets WHERE profileId = :profileId ORDER BY id ASC")
+    suspend fun getWidgetsForProfileOnce(profileId: Int): List<ControlWidgetEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertWidget(widget: ControlWidgetEntity): Long
@@ -65,7 +71,7 @@ interface ControllerDao {
         ControlWidgetEntity::class,
         PairedPcHostEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class ControllerDatabase : RoomDatabase() {

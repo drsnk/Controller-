@@ -3,6 +3,12 @@ package com.example.protocol
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothHidDevice
 import android.bluetooth.BluetoothHidDeviceAppQosSettings
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings
@@ -23,6 +29,9 @@ import androidx.core.content.ContextCompat
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -84,11 +93,50 @@ data class TransportTelemetryState(
 )
 
 /**
- * Handles native Android BluetoothHidDevice (API 28+) Gamepad HID profile registration,
- * Classic Bluetooth Inquiry Scan discoverability, BLE 0x1812 HID service beacon,
- * two-way iPad/PC discovery & bonding, and non-blocking Wi-Fi UDP datagram transmission.
+ * Handles native Android BluetoothHidDevice (API 28+) Classic L2CAP HID Gamepad profile,
+ * full BLE HID-over-GATT (HOGP 0x1812 + Device Info PnP ID 0x2A50 for Microsoft Xbox One S 1708),
+ * Classic Bluetooth Inquiry Scan discoverability, two-way iPad/PC discovery & bonding,
+ * and non-blocking Wi-Fi UDP datagram transmission.
  */
 class ControllerTransportEngine(private val context: Context) {
+
+    companion object {
+        // Standard Bluetooth SIG 16-bit UUIDs for BLE HID-over-GATT (HOGP)
+        private fun btSigUuid(short16: Int): UUID =
+            UUID.fromString(String.format("0000%04x-0000-1000-8000-00805f9b34fb", short16))
+
+        private val UUID_SERVICE_DEVICE_INFO = btSigUuid(0x180A)
+        private val UUID_CHAR_MANUFACTURER_NAME = btSigUuid(0x2A29)
+        private val UUID_CHAR_MODEL_NUMBER = btSigUuid(0x2A24)
+        private val UUID_CHAR_PNP_ID = btSigUuid(0x2A50)
+
+        private val UUID_SERVICE_BATTERY = btSigUuid(0x180F)
+        private val UUID_CHAR_BATTERY_LEVEL = btSigUuid(0x2A19)
+
+        private val UUID_SERVICE_HID = btSigUuid(0x1812)
+        private val UUID_CHAR_HID_INFORMATION = btSigUuid(0x2A4A)
+        private val UUID_CHAR_REPORT_MAP = btSigUuid(0x2A4B)
+        private val UUID_CHAR_HID_CONTROL_POINT = btSigUuid(0x2A4C)
+        private val UUID_CHAR_REPORT = btSigUuid(0x2A4D)
+        private val UUID_CHAR_PROTOCOL_MODE = btSigUuid(0x2A4E)
+
+        private val UUID_DESC_CCCD = btSigUuid(0x2902)
+        private val UUID_DESC_REPORT_REFERENCE = btSigUuid(0x2908)
+
+        /**
+         * PnP ID (0x2A50) for Xbox Wireless Controller (Model 1708):
+         * Vendor ID Source = 0x02 (USB Implementer's Forum)
+         * Vendor ID        = 0x045E (Microsoft Corporation, little-endian: 0x5E, 0x04)
+         * Product ID       = 0x02FD (Xbox One S Wireless Controller, little-endian: 0xFD, 0x02)
+         * Product Version  = 0x0903 (little-endian: 0x03, 0x09)
+         */
+        private val XBOX_1708_PNP_ID_BYTES = byteArrayOf(
+            0x02,
+            0x5E, 0x04,
+            0xFD.toByte(), 0x02,
+            0x03, 0x09
+        )
+    }
 
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollingJob: Job? = null
@@ -101,6 +149,14 @@ class ControllerTransportEngine(private val context: Context) {
     private var activeBtHostDevice: BluetoothDevice? = null
     private var pendingBondConnectAddress: String? = null
     private var bleAdvertiser: BluetoothLeAdvertiser? = null
+
+    // BLE HID-over-GATT (HOGP) Server state so iPadOS recognizes the controller whether via Classic HID or BLE GATT
+    private var gattServer: BluetoothGattServer? = null
+    private var bleInputReportCharacteristic: BluetoothGattCharacteristic? = null
+    private val connectedBleGattDevices = ConcurrentHashMap<String, BluetoothDevice>()
+    private val pendingGattServicesQueue = ConcurrentLinkedQueue<BluetoothGattService>()
+    private var protocolModeByte: Byte = 0x01 // 0x01 = Report Protocol Mode
+
     private var receiverRegistered = false
     private val discoveredDevicesMap = LinkedHashMap<String, DiscoveredBtHost>()
     private val hidExecutor = Executors.newSingleThreadExecutor()
@@ -108,6 +164,11 @@ class ControllerTransportEngine(private val context: Context) {
     private var udpSocket: DatagramSocket? = null
     private val sequenceCounter = AtomicInteger(0)
     private val isTransmitting = AtomicBoolean(true)
+
+    @Volatile
+    private var lastBtPayloadSent: ByteArray = ByteArray(0)
+    @Volatile
+    private var lastBtSendTimestampNanos: Long = 0L
 
     private val _latestReport = MutableStateFlow(GamepadHidReport())
     val latestReport: StateFlow<GamepadHidReport> = _latestReport.asStateFlow()
@@ -122,6 +183,175 @@ class ControllerTransportEngine(private val context: Context) {
 
         override fun onStartFailure(errorCode: Int) {
             _telemetry.value = _telemetry.value.copy(bleHidAdvertising = false)
+        }
+    }
+
+    private val gattServerCallback = object : BluetoothGattServerCallback() {
+        @SuppressLint("MissingPermission")
+        override fun onServiceAdded(status: Int, service: BluetoothGattService?) {
+            val nextService = pendingGattServicesQueue.poll()
+            if (nextService != null) {
+                try {
+                    gattServer?.addService(nextService)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onConnectionStateChange(device: BluetoothDevice?, status: Int, newState: Int) {
+            if (device == null) return
+            val addr = device.address ?: return
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                connectedBleGattDevices[addr] = device
+                if (activeBtHostDevice == null) {
+                    activeBtHostDevice = device
+                }
+                val hostName = try {
+                    device.name?.takeIf { it.isNotBlank() }
+                } catch (_: Exception) {
+                    null
+                } ?: addr
+                _telemetry.value = _telemetry.value.copy(
+                    connectedBtHostName = hostName,
+                    connectedBtHostAddress = addr,
+                    statusNote = "iPadOS BLE HOGP + Classic HID Linked ($hostName)"
+                )
+                refreshBluetoothState()
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                connectedBleGattDevices.remove(addr)
+                if (activeBtHostDevice?.address == addr && connectedBleGattDevices.isEmpty()) {
+                    activeBtHostDevice = null
+                }
+                refreshBluetoothState()
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onCharacteristicReadRequest(
+            device: BluetoothDevice?,
+            requestId: Int,
+            offset: Int,
+            characteristic: BluetoothGattCharacteristic?
+        ) {
+            val server = gattServer ?: return
+            if (device == null || characteristic == null) return
+
+            val fullValue: ByteArray = when (characteristic.uuid) {
+                UUID_CHAR_MANUFACTURER_NAME ->
+                    _telemetry.value.hidCompatibilityProfile.sdpProvider.toByteArray(Charsets.UTF_8)
+                UUID_CHAR_MODEL_NUMBER ->
+                    _telemetry.value.hidCompatibilityProfile.sdpDeviceName.toByteArray(Charsets.UTF_8)
+                UUID_CHAR_PNP_ID ->
+                    XBOX_1708_PNP_ID_BYTES
+                UUID_CHAR_BATTERY_LEVEL ->
+                    byteArrayOf(100.toByte())
+                UUID_CHAR_HID_INFORMATION ->
+                    // bcdHID = 0x0111 (v1.11), bCountryCode = 0x00, Flags = 0x03 (RemoteWake | NormallyConnectable)
+                    byteArrayOf(0x11, 0x01, 0x00, 0x03)
+                UUID_CHAR_REPORT_MAP ->
+                    _telemetry.value.hidCompatibilityProfile.descriptorBytes
+                UUID_CHAR_PROTOCOL_MODE ->
+                    byteArrayOf(protocolModeByte)
+                UUID_CHAR_REPORT ->
+                    _latestReport.value.toBluetoothHidPayload(_telemetry.value.hidCompatibilityProfile)
+                else ->
+                    characteristic.value ?: ByteArray(0)
+            }
+
+            val slice = if (offset >= fullValue.size) {
+                ByteArray(0)
+            } else {
+                fullValue.copyOfRange(offset, fullValue.size)
+            }
+
+            try {
+                server.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
+            } catch (_: Exception) {
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onCharacteristicWriteRequest(
+            device: BluetoothDevice?,
+            requestId: Int,
+            characteristic: BluetoothGattCharacteristic?,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray?
+        ) {
+            if (characteristic?.uuid == UUID_CHAR_PROTOCOL_MODE && value != null && value.isNotEmpty()) {
+                protocolModeByte = value[0]
+            }
+            if (responseNeeded && device != null) {
+                try {
+                    gattServer?.sendResponse(
+                        device,
+                        requestId,
+                        BluetoothGatt.GATT_SUCCESS,
+                        offset,
+                        value
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onDescriptorReadRequest(
+            device: BluetoothDevice?,
+            requestId: Int,
+            offset: Int,
+            descriptor: BluetoothGattDescriptor?
+        ) {
+            val server = gattServer ?: return
+            if (device == null || descriptor == null) return
+
+            val fullValue: ByteArray = when (descriptor.uuid) {
+                UUID_DESC_CCCD ->
+                    BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                UUID_DESC_REPORT_REFERENCE ->
+                    // Report ID = 0x01, Report Type = 0x01 (Input Report)
+                    byteArrayOf(HidGamepadDescriptor.REPORT_ID.toByte(), 0x01)
+                else ->
+                    descriptor.value ?: ByteArray(0)
+            }
+
+            val slice = if (offset >= fullValue.size) {
+                ByteArray(0)
+            } else {
+                fullValue.copyOfRange(offset, fullValue.size)
+            }
+
+            try {
+                server.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
+            } catch (_: Exception) {
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onDescriptorWriteRequest(
+            device: BluetoothDevice?,
+            requestId: Int,
+            descriptor: BluetoothGattDescriptor?,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray?
+        ) {
+            if (responseNeeded && device != null) {
+                try {
+                    gattServer?.sendResponse(
+                        device,
+                        requestId,
+                        BluetoothGatt.GATT_SUCCESS,
+                        offset,
+                        value
+                    )
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
@@ -152,7 +382,7 @@ class ControllerTransportEngine(private val context: Context) {
                         discoveredDevicesMap[addr] = DiscoveredBtHost(
                             name = devName,
                             address = addr,
-                            isConnected = activeBtHostDevice?.address == addr,
+                            isConnected = isHostConnected(addr),
                             isHidRegistered = _telemetry.value.hidAppRegistered,
                             isBonded = bonded
                         )
@@ -211,6 +441,10 @@ class ControllerTransportEngine(private val context: Context) {
         registerBluetoothReceiverIfNeeded()
         refreshBluetoothState()
         startHighFrequencyDispatchLoop()
+    }
+
+    private fun isHostConnected(address: String): Boolean {
+        return activeBtHostDevice?.address == address || connectedBleGattDevices.containsKey(address)
     }
 
     private fun registerBluetoothReceiverIfNeeded() {
@@ -283,7 +517,7 @@ class ControllerTransportEngine(private val context: Context) {
                     DiscoveredBtHost(
                         name = device.name ?: "Host (${device.address.takeLast(5)})",
                         address = device.address,
-                        isConnected = activeBtHostDevice?.address == device.address,
+                        isConnected = isHostConnected(device.address),
                         isHidRegistered = _telemetry.value.hidAppRegistered,
                         isBonded = true
                     )
@@ -302,13 +536,137 @@ class ControllerTransportEngine(private val context: Context) {
             bluetoothDiscoverable = discoverable,
             bluetoothAdapterName = currentAdapterName,
             pairedBtHosts = bondedHosts,
-            nearbyBtHosts = discoveredDevicesMap.values.toList()
+            nearbyBtHosts = discoveredDevicesMap.values.map {
+                it.copy(isConnected = isHostConnected(it.address))
+            }
         )
+    }
+
+    /**
+     * Initializes a standard BLE HID-over-GATT (HOGP) Server exposing:
+     * 1. Device Information Service (0x180A) with Microsoft VID 0x045E & Xbox One S PID 0x02FD PnP ID (0x2A50)
+     * 2. Battery Service (0x180F)
+     * 3. HID Service (0x1812) with the 150-byte Xbox One S Report Map (0x2A4B) and Input Report (0x2A4D)
+     * Services are added sequentially via onServiceAdded so Android registers all 3 cleanly.
+     */
+    @SuppressLint("MissingPermission")
+    private fun ensureBleHogpGattServer() {
+        if (!hasBluetoothPermissions() || bluetoothManager == null || bluetoothAdapter?.isEnabled != true) return
+        try {
+            if (gattServer == null) {
+                gattServer = bluetoothManager.openGattServer(context, gattServerCallback)
+            }
+            val server = gattServer ?: return
+            server.clearServices()
+            pendingGattServicesQueue.clear()
+
+            // 1. Device Information Service (0x180A) — required for iPadOS GCController VID/PID recognition
+            val disService = BluetoothGattService(
+                UUID_SERVICE_DEVICE_INFO,
+                BluetoothGattService.SERVICE_TYPE_PRIMARY
+            )
+            val manufacturerChar = BluetoothGattCharacteristic(
+                UUID_CHAR_MANUFACTURER_NAME,
+                BluetoothGattCharacteristic.PROPERTY_READ,
+                BluetoothGattCharacteristic.PERMISSION_READ
+            )
+            val modelChar = BluetoothGattCharacteristic(
+                UUID_CHAR_MODEL_NUMBER,
+                BluetoothGattCharacteristic.PROPERTY_READ,
+                BluetoothGattCharacteristic.PERMISSION_READ
+            )
+            val pnpIdChar = BluetoothGattCharacteristic(
+                UUID_CHAR_PNP_ID,
+                BluetoothGattCharacteristic.PROPERTY_READ,
+                BluetoothGattCharacteristic.PERMISSION_READ
+            )
+            disService.addCharacteristic(manufacturerChar)
+            disService.addCharacteristic(modelChar)
+            disService.addCharacteristic(pnpIdChar)
+
+            // 2. Battery Service (0x180F) — expected by iPadOS GameController.framework
+            val batteryService = BluetoothGattService(
+                UUID_SERVICE_BATTERY,
+                BluetoothGattService.SERVICE_TYPE_PRIMARY
+            )
+            val batteryLevelChar = BluetoothGattCharacteristic(
+                UUID_CHAR_BATTERY_LEVEL,
+                BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                BluetoothGattCharacteristic.PERMISSION_READ
+            )
+            batteryLevelChar.addDescriptor(
+                BluetoothGattDescriptor(
+                    UUID_DESC_CCCD,
+                    BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+                )
+            )
+            batteryService.addCharacteristic(batteryLevelChar)
+
+            // 3. Human Interface Device (HID) Service (0x1812)
+            val hidService = BluetoothGattService(
+                UUID_SERVICE_HID,
+                BluetoothGattService.SERVICE_TYPE_PRIMARY
+            )
+            val hidInfoChar = BluetoothGattCharacteristic(
+                UUID_CHAR_HID_INFORMATION,
+                BluetoothGattCharacteristic.PROPERTY_READ,
+                BluetoothGattCharacteristic.PERMISSION_READ
+            )
+            val reportMapChar = BluetoothGattCharacteristic(
+                UUID_CHAR_REPORT_MAP,
+                BluetoothGattCharacteristic.PROPERTY_READ,
+                BluetoothGattCharacteristic.PERMISSION_READ
+            )
+            val protocolModeChar = BluetoothGattCharacteristic(
+                UUID_CHAR_PROTOCOL_MODE,
+                BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+                BluetoothGattCharacteristic.PERMISSION_READ or BluetoothGattCharacteristic.PERMISSION_WRITE
+            )
+            val controlPointChar = BluetoothGattCharacteristic(
+                UUID_CHAR_HID_CONTROL_POINT,
+                BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+                BluetoothGattCharacteristic.PERMISSION_WRITE
+            )
+            val inputReportChar = BluetoothGattCharacteristic(
+                UUID_CHAR_REPORT,
+                BluetoothGattCharacteristic.PROPERTY_READ or
+                    BluetoothGattCharacteristic.PROPERTY_NOTIFY or
+                    BluetoothGattCharacteristic.PROPERTY_WRITE,
+                BluetoothGattCharacteristic.PERMISSION_READ or
+                    BluetoothGattCharacteristic.PERMISSION_WRITE
+            )
+            inputReportChar.addDescriptor(
+                BluetoothGattDescriptor(
+                    UUID_DESC_CCCD,
+                    BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+                )
+            )
+            inputReportChar.addDescriptor(
+                BluetoothGattDescriptor(
+                    UUID_DESC_REPORT_REFERENCE,
+                    BluetoothGattDescriptor.PERMISSION_READ
+                )
+            )
+            bleInputReportCharacteristic = inputReportChar
+
+            hidService.addCharacteristic(hidInfoChar)
+            hidService.addCharacteristic(reportMapChar)
+            hidService.addCharacteristic(protocolModeChar)
+            hidService.addCharacteristic(controlPointChar)
+            hidService.addCharacteristic(inputReportChar)
+
+            // Queue Battery & HID services after Device Info Service completes in onServiceAdded
+            pendingGattServicesQueue.add(batteryService)
+            pendingGattServicesQueue.add(hidService)
+            server.addService(disService)
+        } catch (_: Exception) {
+        }
     }
 
     @SuppressLint("MissingPermission")
     private fun startBleHidAdvertising() {
         if (!hasBluetoothPermissions() || bluetoothAdapter?.isEnabled != true) return
+        ensureBleHogpGattServer()
         try {
             val advertiser = bluetoothAdapter.bluetoothLeAdvertiser ?: return
             bleAdvertiser = advertiser
@@ -324,13 +682,17 @@ class ControllerTransportEngine(private val context: Context) {
                 .build()
 
             // 0x1812 = Official Bluetooth SIG Human Interface Device (HID) Service UUID
-            val hidUuid = ParcelUuid.fromString("00001812-0000-1000-8000-00805f9b34fb")
+            val hidUuid = ParcelUuid(UUID_SERVICE_HID)
             val data = AdvertiseData.Builder()
-                .setIncludeDeviceName(true)
+                .setIncludeDeviceName(false)
                 .addServiceUuid(hidUuid)
                 .build()
 
-            advertiser.startAdvertising(settings, data, bleAdvertiseCallback)
+            val scanResponse = AdvertiseData.Builder()
+                .setIncludeDeviceName(true)
+                .build()
+
+            advertiser.startAdvertising(settings, data, scanResponse, bleAdvertiseCallback)
         } catch (_: Exception) {
         }
     }
@@ -359,11 +721,7 @@ class ControllerTransportEngine(private val context: Context) {
                 bluetoothAdapter.name = profile.sdpDeviceName
             } catch (_: Exception) {
             }
-            if (_telemetry.value.hidAppRegistered) {
-                registerBluetoothHidGamepad()
-            } else {
-                refreshBluetoothState()
-            }
+            registerBluetoothHidGamepad()
         }
     }
 
@@ -396,7 +754,7 @@ class ControllerTransportEngine(private val context: Context) {
         } catch (_: Exception) {
         }
 
-        // Start BLE 0x1812 HID service beacon + start discovery for nearby iPads/PCs
+        // Start BLE 0x1812 HOGP GATT server + advertisement + scan for nearby iPads/PCs
         startBleHidAdvertising()
         scanForNearbyBluetoothHosts()
 
@@ -426,7 +784,7 @@ class ControllerTransportEngine(private val context: Context) {
                                 800,
                                 9,
                                 0,
-                                2000, // 2ms low-latency target
+                                11250,
                                 BluetoothHidDeviceAppQosSettings.MAX
                             )
                             hid.registerApp(
@@ -439,17 +797,32 @@ class ControllerTransportEngine(private val context: Context) {
                                         pluggedDevice: BluetoothDevice?,
                                         registered: Boolean
                                     ) {
-                                        activeBtHostDevice = pluggedDevice
+                                        if (pluggedDevice != null) {
+                                            activeBtHostDevice = pluggedDevice
+                                        }
                                         _telemetry.value = _telemetry.value.copy(
                                             hidAppRegistered = registered,
-                                            connectedBtHostName = pluggedDevice?.name,
-                                            connectedBtHostAddress = pluggedDevice?.address,
+                                            connectedBtHostName = activeBtHostDevice?.name,
+                                            connectedBtHostAddress = activeBtHostDevice?.address,
                                             statusNote = if (registered) {
-                                                "BT HID Registered as '${activeCompat.sdpDeviceName}'"
+                                                "BT HID + BLE HOGP Registered as '${activeCompat.sdpDeviceName}'"
                                             } else {
                                                 "Bluetooth HID Gamepad unregistered"
                                             }
                                         )
+                                        // If already bonded to an iPad or PC, initiate HID interrupt channel connection
+                                        if (registered) {
+                                            try {
+                                                if (pluggedDevice != null) {
+                                                    hid.connect(pluggedDevice)
+                                                } else {
+                                                    adapter.bondedDevices?.firstOrNull()?.let { bonded ->
+                                                        hid.connect(bonded)
+                                                    }
+                                                }
+                                            } catch (_: Exception) {
+                                            }
+                                        }
                                         refreshBluetoothState()
                                     }
 
@@ -458,21 +831,80 @@ class ControllerTransportEngine(private val context: Context) {
                                         state: Int
                                     ) {
                                         val connected = state == BluetoothProfile.STATE_CONNECTED
-                                        if (connected) {
+                                        if (connected && device != null) {
                                             activeBtHostDevice = device
-                                        } else if (activeBtHostDevice?.address == device?.address) {
+                                            // Send an initial neutral report so iPadOS IOHIDDevice activates GCController immediately
+                                            try {
+                                                val initPayload = _latestReport.value.toBluetoothHidPayload(
+                                                    _telemetry.value.hidCompatibilityProfile
+                                                )
+                                                hid.sendReport(
+                                                    device,
+                                                    HidGamepadDescriptor.REPORT_ID,
+                                                    initPayload
+                                                )
+                                            } catch (_: Exception) {
+                                            }
+                                        } else if (activeBtHostDevice?.address == device?.address &&
+                                            state == BluetoothProfile.STATE_DISCONNECTED
+                                        ) {
                                             activeBtHostDevice = null
                                         }
                                         _telemetry.value = _telemetry.value.copy(
-                                            connectedBtHostName = if (connected) device?.name else null,
-                                            connectedBtHostAddress = if (connected) device?.address else null,
+                                            connectedBtHostName = if (connected) device?.name else activeBtHostDevice?.name,
+                                            connectedBtHostAddress = if (connected) device?.address else activeBtHostDevice?.address,
                                             statusNote = if (connected) {
-                                                "Linked to ${device?.name ?: device?.address}"
+                                                "Gamepad HID Linked to ${device?.name ?: device?.address}"
                                             } else {
                                                 "BT HID Host state changed ($state)"
                                             }
                                         )
                                         refreshBluetoothState()
+                                    }
+
+                                    override fun onGetReport(
+                                        device: BluetoothDevice?,
+                                        type: Byte,
+                                        id: Byte,
+                                        bufferSize: Int
+                                    ) {
+                                        if (device == null) return
+                                        try {
+                                            if (type == BluetoothHidDevice.REPORT_TYPE_INPUT) {
+                                                val payload = _latestReport.value.toBluetoothHidPayload(
+                                                    _telemetry.value.hidCompatibilityProfile
+                                                )
+                                                val reportId = if (id.toInt() == 0) {
+                                                    HidGamepadDescriptor.REPORT_ID.toByte()
+                                                } else {
+                                                    id
+                                                }
+                                                hid.replyReport(device, type, reportId, payload)
+                                            } else {
+                                                hid.reportError(
+                                                    device,
+                                                    BluetoothHidDevice.ERROR_RSP_INVALID_RPT_ID
+                                                )
+                                            }
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+
+                                    override fun onSetReport(
+                                        device: BluetoothDevice?,
+                                        type: Byte,
+                                        id: Byte,
+                                        data: ByteArray?
+                                    ) {
+                                        if (device == null) return
+                                        try {
+                                            hid.reportError(device, BluetoothHidDevice.ERROR_RSP_SUCCESS)
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+
+                                    override fun onSetProtocol(device: BluetoothDevice?, protocol: Byte) {
+                                        protocolModeByte = protocol
                                     }
                                 }
                             )
@@ -618,29 +1050,62 @@ class ControllerTransportEngine(private val context: Context) {
         // Dispatch immediately on input edge for zero-wait responsiveness
         if (isTransmitting.get()) {
             engineScope.launch {
-                dispatchFrameNow(report)
+                dispatchFrameNow(report, forceBtSend = true)
             }
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun dispatchFrameNow(report: GamepadHidReport) {
+    private fun dispatchFrameNow(report: GamepadHidReport, forceBtSend: Boolean = false) {
         val state = _telemetry.value
-        // 1. Send over Bluetooth HID if registered & connected
+        // 1. Send over Classic Bluetooth HID L2CAP AND BLE HOGP 0x1812 GATT Server
         if (state.protocolMode != TransportProtocolMode.WIFI_UDP_DIRECT &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
             hasBluetoothPermissions()
         ) {
-            val hid = hidDeviceProfile
-            val host = activeBtHostDevice
-            if (hid != null && host != null) {
-                try {
-                    hid.sendReport(
-                        host,
-                        HidGamepadDescriptor.REPORT_ID,
-                        report.toBluetoothHidPayload(state.hidCompatibilityProfile)
-                    )
-                } catch (_: Exception) {
+            val payload = report.toBluetoothHidPayload(state.hidCompatibilityProfile)
+            val nowNanos = System.nanoTime()
+            val payloadChanged = !payload.contentEquals(lastBtPayloadSent)
+            // Send immediately on any input change, or keep-alive every ~25ms when idle so Bluetooth L2CAP/GATT buffers never congest
+            val shouldSendBt = forceBtSend || payloadChanged || (nowNanos - lastBtSendTimestampNanos >= 25_000_000L)
+
+            if (shouldSendBt) {
+                lastBtPayloadSent = payload
+                lastBtSendTimestampNanos = nowNanos
+
+                // 1a. Classic Bluetooth HID L2CAP Interrupt Channel
+                val hid = hidDeviceProfile
+                if (hid != null) {
+                    val targets = linkedSetOf<BluetoothDevice>()
+                    activeBtHostDevice?.let { targets.add(it) }
+                    try {
+                        hid.connectedDevices?.let { targets.addAll(it) }
+                    } catch (_: Exception) {
+                    }
+                    for (host in targets) {
+                        try {
+                            hid.sendReport(
+                                host,
+                                HidGamepadDescriptor.REPORT_ID,
+                                payload
+                            )
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+
+                // 1b. BLE HID-over-GATT (HOGP 0x1812) Input Report Characteristic Notification
+                val server = gattServer
+                val inputChar = bleInputReportCharacteristic
+                if (server != null && inputChar != null && connectedBleGattDevices.isNotEmpty()) {
+                    inputChar.value = payload
+                    for (bleHost in connectedBleGattDevices.values) {
+                        try {
+                            @Suppress("DEPRECATION")
+                            server.notifyCharacteristicChanged(bleHost, inputChar, false)
+                        } catch (_: Exception) {
+                        }
+                    }
                 }
             }
         }
@@ -682,7 +1147,7 @@ class ControllerTransportEngine(private val context: Context) {
                         timestampNanos = loopStartNanos
                     )
                     _latestReport.value = report
-                    dispatchFrameNow(report)
+                    dispatchFrameNow(report, forceBtSend = false)
                     tickCount++
 
                     // Update UI telemetry every ~120ms so Compose stays ultra-smooth
@@ -722,8 +1187,14 @@ class ControllerTransportEngine(private val context: Context) {
         }
     }
 
+    @SuppressLint("MissingPermission")
     fun shutdown() {
         pollingJob?.cancel()
+        try {
+            gattServer?.close()
+            gattServer = null
+        } catch (_: Exception) {
+        }
         try {
             udpSocket?.close()
         } catch (_: Exception) {

@@ -191,7 +191,7 @@ fun PairingProtocolsScreen(
                             color = InkPrimary
                         )
                         Text(
-                            text = "Advertised Name: '${telemetry.hidCompatibilityProfile.sdpDeviceName}' • ${if (telemetry.bluetoothDiscoverable) "VISIBLE TO iPAD" else "TAP PAIR HID TO MAKE VISIBLE"}",
+                            text = "'${telemetry.hidCompatibilityProfile.sdpDeviceName}' (VID 045E • PID 02FD) • ${if (telemetry.bluetoothDiscoverable) "VISIBLE TO iPAD" else "FORGET OLD ENTRY ON iPAD & TAP PAIR HID"}",
                             fontFamily = SpaceGroteskFamily,
                             fontSize = 11.sp,
                             color = if (telemetry.bluetoothDiscoverable) LedOnlineGreen else InkSecondary

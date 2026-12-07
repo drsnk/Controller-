@@ -92,6 +92,8 @@ fun TactilePadApp(viewModel: ControllerViewModel) {
             onInterchangeTwoWidgets = viewModel::interchangeTwoWidgets,
             onUpdateWidget = viewModel::updateWidgetProperties,
             onAddWidget = viewModel::addWidgetToActiveProfile,
+            onAddComboButton = viewModel::addComboButtonToActiveProfile,
+            onToggleComboBinding = viewModel::toggleComboBindingOnWidget,
             onDeleteWidget = viewModel::deleteSelectedWidget,
             onResetLayout = viewModel::resetActiveProfileLayout,
             onStickOrTrackpadDeflection = viewModel::onStickOrTrackpadDeflection,

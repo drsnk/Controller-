@@ -33,41 +33,11 @@ enum class GamepadTemplateType(
     val description: String,
     val defaultAccent: String
 ) {
-    FPS(
-        title = "fps",
-        badge = "FPS",
-        description = "Dual Corner L1/R1 Pads + Swapped RS/LS Trackpads + Turbo & Aim Assist Deck",
-        defaultAccent = "CORAL_RED"
-    ),
-    XBOX(
-        title = "Xbox Controller",
-        badge = "XBOX",
-        description = "Asymmetric Left Stick + ABXY Diamond + Impulse Triggers",
-        defaultAccent = "XBOX_NEXUS"
-    ),
-    STEAM_DECK(
-        title = "Steam Deck",
-        badge = "STEAM DECK",
-        description = "Dual Top Thumbsticks + Dual Haptic Square Trackpads",
-        defaultAccent = "STEAM_DECK_CYAN"
-    ),
-    PS5(
-        title = "PS5 DualSense",
-        badge = "PS5",
-        description = "Symmetric Bottom Sticks + Central Wide Trackpad + △○×□",
-        defaultAccent = "COBALT_BLUE"
-    ),
-    NINTENDO(
-        title = "Nintendo Pro",
-        badge = "NINTENDO",
-        description = "Reversed BAYX Diamond + Asymmetric Sticks + ZL/ZR",
-        defaultAccent = "CORAL_RED"
-    ),
     CUSTOM(
         title = "Custom Layout",
         badge = "CUSTOM",
-        description = "User-Editable Hybrid Deck (Sticks, Trackpads, Rotary & Faders)",
-        defaultAccent = "AMBER_PULSE"
+        description = "Empty User Canvas — Add & Position Your Own Buttons, Combos, Sticks & Trackpads",
+        defaultAccent = "CORAL_RED"
     )
 }
 
@@ -76,16 +46,15 @@ data class ControllerProfileEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val name: String,
     val subtitle: String,
-    val templateType: String = GamepadTemplateType.FPS.name,
+    val templateType: String = GamepadTemplateType.CUSTOM.name,
     val accentThemeName: String = "CORAL_RED",
     val defaultPollingHz: Int = 1000,
     val responseCurveName: String = ResponseCurveType.S_CURVE_TACTICAL.name,
     val globalDeadzone: Float = 0.05f,
-    val isActive: Boolean = false
+    val isActive: Boolean = true
 ) {
     val resolvedTemplate: GamepadTemplateType
-        get() = GamepadTemplateType.entries.firstOrNull { it.name == templateType }
-            ?: GamepadTemplateType.FPS
+        get() = GamepadTemplateType.CUSTOM
 }
 
 @Entity(tableName = "control_widgets")
@@ -117,6 +86,15 @@ data class ControlWidgetEntity(
 
     val resolvedBinding: PcInputBinding
         get() = PcInputBinding.fromCode(bindingCode)
+
+    val resolvedComboBindings: List<PcInputBinding>
+        get() = PcInputBinding.parseComboCodes(bindingCode)
+
+    val isComboButton: Boolean
+        get() = resolvedComboBindings.size > 1
+
+    val comboDisplaySummary: String
+        get() = resolvedComboBindings.joinToString(" + ") { it.shortTag }
 
     val resolvedCurve: ResponseCurveType
         get() = ResponseCurveType.entries.firstOrNull { it.name == responseCurve }

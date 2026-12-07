@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
@@ -57,12 +58,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -122,11 +119,70 @@ enum class SettingsModalSection(val title: String) {
     TELEMETRY("Stats")
 }
 
+private data class QuickSpawnOption(
+    val type: ControlWidgetType,
+    val binding: PcInputBinding,
+    val label: String,
+    val shape: TrackpadShape = TrackpadShape.ROUNDED_SQUARE
+)
+
+private val QUICK_BUTTON_SPAWN_OPTIONS = listOf(
+    QuickSpawnOption(ControlWidgetType.KEYCAP_SOLID, PcInputBinding.XINPUT_A, "A"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_SOLID, PcInputBinding.XINPUT_B, "B"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_SOLID, PcInputBinding.XINPUT_X, "X"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_SOLID, PcInputBinding.XINPUT_Y, "Y"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_SOLID, PcInputBinding.XINPUT_LB, "L1"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_SOLID, PcInputBinding.XINPUT_RB, "R1"),
+    QuickSpawnOption(ControlWidgetType.CIRCULAR_WELL, PcInputBinding.AXIS_L2_TRIGGER, "L2"),
+    QuickSpawnOption(ControlWidgetType.CIRCULAR_WELL, PcInputBinding.AXIS_R2_TRIGGER, "R2"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_OUTLINE, PcInputBinding.XINPUT_L3, "L3"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_OUTLINE, PcInputBinding.XINPUT_R3, "R3"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_SOLID, PcInputBinding.DPAD_UP, "up"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_SOLID, PcInputBinding.DPAD_DOWN, "down"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_SOLID, PcInputBinding.DPAD_LEFT, "left"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_SOLID, PcInputBinding.DPAD_RIGHT, "right"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_SOLID, PcInputBinding.XINPUT_START, "Menu"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_SOLID, PcInputBinding.XINPUT_BACK, "Options"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_SOLID, PcInputBinding.XINPUT_GUIDE, "Xbox"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_SOLID, PcInputBinding.TOGGLE_TURBO, "Turbo"),
+    QuickSpawnOption(ControlWidgetType.KEYCAP_SOLID, PcInputBinding.TOGGLE_AIM_ASSIST, "Aim")
+)
+
+private val QUICK_ANALOG_SPAWN_OPTIONS = listOf(
+    QuickSpawnOption(
+        ControlWidgetType.TOUCH_TRACKPAD,
+        PcInputBinding.LEFT_STICK_XY,
+        "LS",
+        TrackpadShape.WIDE_RECT
+    ),
+    QuickSpawnOption(
+        ControlWidgetType.TOUCH_TRACKPAD,
+        PcInputBinding.RIGHT_STICK_XY,
+        "RS",
+        TrackpadShape.WIDE_RECT
+    ),
+    QuickSpawnOption(ControlWidgetType.THUMB_JOYSTICK, PcInputBinding.LEFT_STICK_XY, "LS"),
+    QuickSpawnOption(ControlWidgetType.THUMB_JOYSTICK, PcInputBinding.RIGHT_STICK_XY, "RS"),
+    QuickSpawnOption(ControlWidgetType.DPAD_CROSS, PcInputBinding.DPAD_UP, "D-PAD"),
+    QuickSpawnOption(ControlWidgetType.ANALOG_FADER, PcInputBinding.AXIS_L2_TRIGGER, "L2"),
+    QuickSpawnOption(ControlWidgetType.ANALOG_FADER, PcInputBinding.AXIS_R2_TRIGGER, "R2"),
+    QuickSpawnOption(ControlWidgetType.ROTARY_ENCODER, PcInputBinding.ROTARY_DIAL_AXIS, "DIAL")
+)
+
+private val WIDGET_COLOR_SWATCHES = listOf(
+    0L to Color(0xFF94A3B8),       // Theme Default
+    0xFFF472B6L to Color(0xFFF472B6), // Pink
+    0xFFEF4444L to Color(0xFFEF4444), // Red
+    0xFFF59E0BL to Color(0xFFF59E0B), // Amber Orange
+    0xFF22C55EL to Color(0xFF22C55E), // Emerald Green
+    0xFF5865F2L to Color(0xFF5865F2), // Indigo Blue
+    0xFF38BDF8L to Color(0xFF38BDF8)  // Cyan
+)
+
 /**
  * Full-Screen Landscape Gamepad Controller Home Screen.
- * Uses 100% of the landscape viewport exclusively for the controller, its movable/interchangeable
- * buttons, joysticks, trackpads, and real-time gyroscope motion aiming, with an integrated
- * on-controller Settings button and Gyro ON/OFF button at the top-center bridge.
+ * Starts as an empty borderless canvas onto which the user can add, position, resize,
+ * color, and combine their own buttons, joysticks, and trackpads in their own layout.
  */
 @Composable
 fun ControllerDeckScreen(
@@ -150,6 +206,8 @@ fun ControllerDeckScreen(
     onInterchangeTwoWidgets: (ControlWidgetEntity, ControlWidgetEntity) -> Unit,
     onUpdateWidget: (ControlWidgetEntity) -> Unit,
     onAddWidget: (ControlWidgetType, PcInputBinding, String, TrackpadShape) -> Unit,
+    onAddComboButton: (List<PcInputBinding>, String, ControlWidgetType) -> Unit = { _, _, _ -> },
+    onToggleComboBinding: (ControlWidgetEntity, PcInputBinding) -> Unit = { _, _ -> },
     onDeleteWidget: (Int) -> Unit,
     onResetLayout: () -> Unit,
     onStickOrTrackpadDeflection: (ControlWidgetEntity, Float, Float) -> Unit,
@@ -180,7 +238,10 @@ fun ControllerDeckScreen(
     val accent = LocalHardwareAccent.current
     val isAmoled = LocalAmoledBlackMode.current
     var isSettingsDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var isAddControlPaletteOpen by rememberSaveable { mutableStateOf(false) }
     var showInterchangeStrip by remember { mutableStateOf(false) }
+    var showComboPickerStrip by remember { mutableStateOf(true) }
+    var showColorStyleStrip by remember { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier = modifier
@@ -192,68 +253,11 @@ fun ControllerDeckScreen(
         val canvasHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val density = LocalDensity.current
 
-        // 1. Full-Bleed Sculpted AMOLED Black Ergonomic Gamepad Chassis Canvas + Live Gyro Horizon Reticle
+        // 1. Borderless Edge-to-Edge AMOLED Black Canvas (renders Gyro Reticle when Gyro is ON & Edit Grid in Edit Mode)
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
 
-            val shellPath = Path().apply {
-                moveTo(w * 0.10f, h * 0.025f)
-                lineTo(w * 0.36f, h * 0.025f)
-                lineTo(w * 0.41f, h * 0.075f)
-                lineTo(w * 0.59f, h * 0.075f)
-                lineTo(w * 0.64f, h * 0.025f)
-                lineTo(w * 0.90f, h * 0.025f)
-                quadraticTo(w * 0.99f, h * 0.04f, w * 0.985f, h * 0.30f)
-                lineTo(w * 0.965f, h * 0.86f)
-                quadraticTo(w * 0.945f, h * 0.985f, w * 0.78f, h * 0.97f)
-                lineTo(w * 0.61f, h * 0.87f)
-                lineTo(w * 0.39f, h * 0.87f)
-                lineTo(w * 0.22f, h * 0.97f)
-                quadraticTo(w * 0.055f, h * 0.985f, w * 0.035f, h * 0.86f)
-                lineTo(w * 0.015f, h * 0.30f)
-                quadraticTo(w * 0.01f, h * 0.04f, w * 0.10f, h * 0.025f)
-                close()
-            }
-
-            drawPath(
-                path = shellPath,
-                brush = Brush.verticalGradient(
-                    colors = if (isAmoled) {
-                        listOf(
-                            Color(0xFF111620),
-                            Color(0xFF07090E),
-                            Color(0xFF020305)
-                        )
-                    } else {
-                        listOf(Color(0xFFF6F8FC), Color(0xFFE5EBF5))
-                    }
-                )
-            )
-
-            drawPath(
-                path = shellPath,
-                color = accent.primary.copy(alpha = 0.34f),
-                style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
-            )
-
-            // Top Console Lightbar LED Strip
-            drawRoundRect(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        accent.primary,
-                        accent.glow,
-                        accent.primary,
-                        Color.Transparent
-                    )
-                ),
-                topLeft = Offset(w * 0.36f, h * 0.035f),
-                size = Size(w * 0.28f, 3.5.dp.toPx()),
-                cornerRadius = CornerRadius(4f, 4f)
-            )
-
-            // Live Gyroscope Horizon & Motion Aim Reticle when Gyro is ON
             if (gyroState.isEnabled) {
                 val gyroCenter = Offset(w * 0.50f, h * 0.52f)
                 val ringRadius = minOf(w, h) * 0.14f
@@ -265,7 +269,6 @@ fun ControllerDeckScreen(
                     style = Stroke(width = 1.4.dp.toPx())
                 )
 
-                // Tilted artificial horizon bar reflecting phone roll/pitch
                 val tiltAngleRad = Math.toRadians((gyroState.normX * 28f).toDouble())
                 val horizonSpan = ringRadius * 0.82f
                 val hx = (horizonSpan * cos(tiltAngleRad)).toFloat()
@@ -280,7 +283,6 @@ fun ControllerDeckScreen(
                     cap = StrokeCap.Round
                 )
 
-                // Moving Gyro Aim Reticle Dot
                 val dotPos = Offset(
                     x = gyroCenter.x + (gyroState.normX.coerceIn(-1f, 1f) * ringRadius * 0.78f),
                     y = gyroCenter.y + (gyroState.normY.coerceIn(-1f, 1f) * ringRadius * 0.78f)
@@ -297,7 +299,7 @@ fun ControllerDeckScreen(
                 )
             }
 
-            if (liveInputs.isLayoutEditMode) {
+            if (liveInputs.isLayoutEditMode || isAddControlPaletteOpen) {
                 val cols = 14
                 val rows = 8
                 val stepX = w / cols
@@ -321,7 +323,49 @@ fun ControllerDeckScreen(
             }
         }
 
-        // 2. Render All Movable & Interchangeable Controller Buttons, Joysticks, and Trackpads
+        // 2. Empty Screen Prompt when no controls have been added yet
+        if (widgets.isEmpty() && !isAddControlPaletteOpen) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .height(48.dp)
+                    .neumorphicRaised(
+                        cornerRadius = 24.dp,
+                        elevation = 6.dp,
+                        accentFill = accent.primary
+                    )
+                    .clip(RoundedCornerShape(24.dp))
+                    .clickable {
+                        onToggleEditMode(true)
+                        isAddControlPaletteOpen = true
+                    }
+                    .padding(horizontal = 20.dp)
+                    .testTag("empty_canvas_add_controls_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Add Buttons to Empty Screen",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "ADD BUTTONS",
+                        fontFamily = SpaceGroteskFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        letterSpacing = 0.8.sp,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+
+        // 3. Render All User-Added Controller Buttons, Joysticks, and Trackpads
         widgets.forEach { widget ->
             val isSelectedInEdit =
                 liveInputs.isLayoutEditMode && liveInputs.selectedEditWidgetId == widget.id
@@ -500,16 +544,19 @@ fun ControllerDeckScreen(
 
                     else -> {
                         val binding = widget.resolvedBinding
-                        val isPressed = when (binding) {
-                            PcInputBinding.TOGGLE_TURBO -> liveInputs.turboOverdriveEnabled
-                            PcInputBinding.TOGGLE_AIM_ASSIST -> liveInputs.aimAssistEnabled
-                            PcInputBinding.AXIS_L2_TRIGGER -> liveInputs.leftTriggerNorm > 0.5f
-                            PcInputBinding.AXIS_R2_TRIGGER -> liveInputs.rightTriggerNorm > 0.5f
-                            PcInputBinding.DPAD_UP,
-                            PcInputBinding.DPAD_DOWN,
-                            PcInputBinding.DPAD_LEFT,
-                            PcInputBinding.DPAD_RIGHT -> (liveInputs.dpadMask and binding.bitMask) != 0
-                            else -> (liveInputs.activeButtonMask and binding.bitMask) != 0
+                        val comboBindings = widget.resolvedComboBindings
+                        val isPressed = comboBindings.isNotEmpty() && comboBindings.all { b ->
+                            when (b) {
+                                PcInputBinding.TOGGLE_TURBO -> liveInputs.turboOverdriveEnabled
+                                PcInputBinding.TOGGLE_AIM_ASSIST -> liveInputs.aimAssistEnabled
+                                PcInputBinding.AXIS_L2_TRIGGER -> liveInputs.leftTriggerNorm > 0.5f
+                                PcInputBinding.AXIS_R2_TRIGGER -> liveInputs.rightTriggerNorm > 0.5f
+                                PcInputBinding.DPAD_UP,
+                                PcInputBinding.DPAD_DOWN,
+                                PcInputBinding.DPAD_LEFT,
+                                PcInputBinding.DPAD_RIGHT -> (liveInputs.dpadMask and b.bitMask) != 0
+                                else -> (liveInputs.activeButtonMask and b.bitMask) != 0
+                            }
                         }
 
                         TactileKeycapButton(
@@ -532,29 +579,44 @@ fun ControllerDeckScreen(
             }
         }
 
-        // 3. Integrated On-Controller Top Bridge Icon Dock (Icon-only, zero text clutter):
-        // [EDIT] • [GYRO] • [RECENTER] • [SWAP] • [SETTINGS]
-        val isFpsTemplate = activeProfile?.templateType == "FPS" ||
-            activeProfile?.name.equals("fps", ignoreCase = true)
-        val bridgeModifier = if (isFpsTemplate) {
-            Modifier
-                .align(Alignment.TopStart)
-                .padding(
-                    start = with(density) { (canvasWidthPx * 0.245f).toDp() },
-                    top = 8.dp
-                )
-        } else {
-            Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 8.dp)
-        }
-
+        // 4. Integrated On-Controller Top Bridge Icon Dock:
+        // [+] • [EDIT] • [GYRO] • [RECENTER] • [SWAP] • [SETTINGS]
         Row(
-            modifier = bridgeModifier,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // 1. Edit / Lock Layout Icon Button
+            // 1. Add Button / Control Palette Toggle (+)
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .neumorphicRaised(
+                        cornerRadius = 17.dp,
+                        elevation = 4.dp,
+                        accentFill = if (isAddControlPaletteOpen) accent.primary else null
+                    )
+                    .clip(CircleShape)
+                    .clickable {
+                        val nextOpen = !isAddControlPaletteOpen
+                        isAddControlPaletteOpen = nextOpen
+                        if (nextOpen && !liveInputs.isLayoutEditMode) {
+                            onToggleEditMode(true)
+                        }
+                    }
+                    .testTag("on_controller_add_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isAddControlPaletteOpen) Icons.Default.Close else Icons.Default.Add,
+                    contentDescription = "Add Control to Layout",
+                    tint = if (isAddControlPaletteOpen) Color.White else accent.primary,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+
+            // 2. Edit / Lock Layout Icon Button
             Box(
                 modifier = Modifier
                     .size(34.dp)
@@ -564,7 +626,13 @@ fun ControllerDeckScreen(
                         accentFill = if (liveInputs.isLayoutEditMode) accent.primary else null
                     )
                     .clip(CircleShape)
-                    .clickable { onToggleEditMode(!liveInputs.isLayoutEditMode) }
+                    .clickable {
+                        val nextEdit = !liveInputs.isLayoutEditMode
+                        onToggleEditMode(nextEdit)
+                        if (!nextEdit) {
+                            isAddControlPaletteOpen = false
+                        }
+                    }
                     .testTag("on_controller_edit_button"),
                 contentAlignment = Alignment.Center
             ) {
@@ -576,7 +644,7 @@ fun ControllerDeckScreen(
                 )
             }
 
-            // 2. Gyroscope Motion ON / OFF Icon Button
+            // 3. Gyroscope Motion ON / OFF Icon Button
             Box(
                 modifier = Modifier
                     .size(34.dp)
@@ -598,7 +666,7 @@ fun ControllerDeckScreen(
                 )
             }
 
-            // 3. One-Tap Gyro Recenter Icon Button (when Gyro is ON)
+            // 4. One-Tap Gyro Recenter Icon Button (when Gyro is ON)
             if (gyroState.isEnabled) {
                 Box(
                     modifier = Modifier
@@ -618,25 +686,27 @@ fun ControllerDeckScreen(
                 }
             }
 
-            // 4. Quick Swap Joysticks ⇄ Trackpads Icon Button
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .neumorphicRaised(cornerRadius = 17.dp, elevation = 4.dp)
-                    .clip(CircleShape)
-                    .clickable { onSwapAllSticksAndTrackpads() }
-                    .testTag("on_controller_swap_sticks_pads_button"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.SwapHoriz,
-                    contentDescription = "Swap Joysticks and Trackpads",
-                    tint = accent.primary,
-                    modifier = Modifier.size(16.dp)
-                )
+            // 5. Quick Swap Joysticks ⇄ Trackpads Icon Button (when sticks/pads exist)
+            if (widgets.any { it.resolvedType.isSwappableStickOrPad }) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .neumorphicRaised(cornerRadius = 17.dp, elevation = 4.dp)
+                        .clip(CircleShape)
+                        .clickable { onSwapAllSticksAndTrackpads() }
+                        .testTag("on_controller_swap_sticks_pads_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SwapHoriz,
+                        contentDescription = "Swap Joysticks and Trackpads",
+                        tint = accent.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
 
-            // 5. Main On-Controller Settings Icon Button with status LED dot
+            // 6. Main On-Controller Settings Icon Button with status LED dot
             Box(
                 modifier = Modifier
                     .size(36.dp)
@@ -668,9 +738,187 @@ fun ControllerDeckScreen(
             }
         }
 
-        // 4. Compact Icon-First Bottom Floating Inspector HUD (ONLY shown when EDIT mode is active)
+        // 5. Floating On-Canvas Add Control Palette (Tap any button, combo, stick, or trackpad to place it onto the screen)
         AnimatedVisibility(
-            visible = liveInputs.isLayoutEditMode,
+            visible = isAddControlPaletteOpen,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 50.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 680.dp)
+                    .neumorphicRaised(cornerRadius = 22.dp, elevation = 8.dp)
+                    .border(1.2.dp, accent.primary.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Row 1: Single Gamepad Buttons + Multi-Button Combo Spawner
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Spawn Multi-Button Combo Key
+                    Box(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .neumorphicRaised(
+                                cornerRadius = 16.dp,
+                                elevation = 3.dp,
+                                accentFill = accent.primary
+                            )
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                onAddComboButton(
+                                    listOf(PcInputBinding.XINPUT_LB, PcInputBinding.XINPUT_RB),
+                                    "",
+                                    ControlWidgetType.KEYCAP_SOLID
+                                )
+                                showComboPickerStrip = true
+                            }
+                            .padding(horizontal = 10.dp)
+                            .testTag("palette_add_combo_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "Add Combo Button",
+                                tint = Color.White,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "COMBO BTN",
+                                fontFamily = SpaceGroteskFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    QUICK_BUTTON_SPAWN_OPTIONS.forEach { opt ->
+                        Box(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .neumorphicRaised(cornerRadius = 16.dp, elevation = 3.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    onAddWidget(opt.type, opt.binding, opt.label, opt.shape)
+                                }
+                                .padding(horizontal = 10.dp)
+                                .testTag("palette_spawn_${opt.label.lowercase()}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = null,
+                                    tint = accent.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = opt.label.uppercase(),
+                                    fontFamily = SpaceGroteskFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    color = InkPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Row 2: Joysticks, Trackpads, D-Pad, Triggers & Clear Canvas
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    QUICK_ANALOG_SPAWN_OPTIONS.forEach { opt ->
+                        val tagText = when (opt.type) {
+                            ControlWidgetType.TOUCH_TRACKPAD -> "${opt.label} PAD"
+                            ControlWidgetType.THUMB_JOYSTICK -> "${opt.label} STICK"
+                            ControlWidgetType.ANALOG_FADER -> "${opt.label} SLIDER"
+                            else -> opt.label
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .neumorphicRaised(cornerRadius = 16.dp, elevation = 3.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    onAddWidget(opt.type, opt.binding, opt.label, opt.shape)
+                                }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = null,
+                                    tint = accent.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = tagText,
+                                    fontFamily = SpaceGroteskFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    color = InkPrimary
+                                )
+                            }
+                        }
+                    }
+
+                    if (widgets.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .neumorphicRaised(cornerRadius = 16.dp, elevation = 3.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onResetLayout() }
+                                .padding(horizontal = 10.dp)
+                                .testTag("palette_clear_all_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = "Clear All Controls",
+                                    tint = InkSecondary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "CLEAR ALL",
+                                    fontFamily = SpaceGroteskFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    color = InkSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. Compact Bottom Floating Inspector HUD (shown in EDIT mode when a control is selected)
+        AnimatedVisibility(
+            visible = liveInputs.isLayoutEditMode && widgets.isNotEmpty(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 6.dp)
@@ -679,6 +927,12 @@ fun ControllerDeckScreen(
                 ?: widgets.firstOrNull()
 
             if (selectedWidget != null) {
+                val isButtonWidget = selectedWidget.resolvedType != ControlWidgetType.THUMB_JOYSTICK &&
+                    selectedWidget.resolvedType != ControlWidgetType.TOUCH_TRACKPAD &&
+                    selectedWidget.resolvedType != ControlWidgetType.DPAD_CROSS &&
+                    selectedWidget.resolvedType != ControlWidgetType.ROTARY_ENCODER &&
+                    selectedWidget.resolvedType != ControlWidgetType.ANALOG_FADER
+
                 Column(
                     modifier = Modifier
                         .neumorphicRaised(cornerRadius = 20.dp, elevation = 6.dp)
@@ -693,33 +947,160 @@ fun ControllerDeckScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = selectedWidget.label.take(4).uppercase(),
+                            text = selectedWidget.label.take(9).uppercase(),
                             fontFamily = SpaceGroteskFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp,
                             color = accent.primary
                         )
 
-                        // Swap Joystick <-> Trackpad Icon Button
+                        // Toggle Add Palette button right from the bottom HUD
+                        Box(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .neumorphicRaised(
+                                    cornerRadius = 16.dp,
+                                    elevation = 3.dp,
+                                    accentFill = if (isAddControlPaletteOpen) accent.primary else null
+                                )
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { isAddControlPaletteOpen = !isAddControlPaletteOpen }
+                                .padding(horizontal = 10.dp)
+                                .testTag("hud_toggle_add_palette"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Add Controls",
+                                    tint = if (isAddControlPaletteOpen) Color.White else accent.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "ADD",
+                                    fontFamily = SpaceGroteskFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    color = if (isAddControlPaletteOpen) Color.White else InkPrimary
+                                )
+                            }
+                        }
+
+                        // Spawn New Custom Combination Button (+ COMBO) directly on deck
+                        Box(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .neumorphicRaised(
+                                    cornerRadius = 16.dp,
+                                    elevation = 3.dp,
+                                    accentFill = accent.primary
+                                )
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    onAddComboButton(
+                                        listOf(PcInputBinding.XINPUT_LB, PcInputBinding.XINPUT_RB),
+                                        "",
+                                        ControlWidgetType.KEYCAP_SOLID
+                                    )
+                                    showComboPickerStrip = true
+                                }
+                                .padding(horizontal = 10.dp)
+                                .testTag("hud_add_combo_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Add Combo Button",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "COMBO",
+                                    fontFamily = SpaceGroteskFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    color = Color.White
+                                )
+                            }
+                        }
+
+                        // Toggle Combo Button Assignment Row for selected button
+                        if (isButtonWidget) {
+                            Box(
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .neumorphicRaised(
+                                        cornerRadius = 16.dp,
+                                        elevation = 3.dp,
+                                        accentFill = if (showComboPickerStrip) accent.primaryDark else null
+                                    )
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { showComboPickerStrip = !showComboPickerStrip }
+                                    .padding(horizontal = 8.dp)
+                                    .testTag("hud_toggle_combo_picker"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "SET COMBO",
+                                    fontFamily = SpaceGroteskFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.sp,
+                                    color = if (showComboPickerStrip) Color.White else accent.primary
+                                )
+                            }
+                        }
+
+                        // Color & Shape Style Toggle
                         Box(
                             modifier = Modifier
                                 .size(32.dp)
                                 .neumorphicRaised(
                                     cornerRadius = 16.dp,
                                     elevation = 3.dp,
-                                    accentFill = accent.primary
+                                    accentFill = if (showColorStyleStrip) accent.primary else null
                                 )
                                 .clip(CircleShape)
-                                .clickable { onSwapJoystickAndTrackpad(selectedWidget) }
-                                .testTag("hud_swap_stick_trackpad"),
+                                .clickable { showColorStyleStrip = !showColorStyleStrip }
+                                .testTag("hud_toggle_color_style"),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Default.SwapHoriz,
-                                contentDescription = "Swap Stick or Trackpad",
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
+                                imageVector = Icons.Default.Palette,
+                                contentDescription = "Color & Button Shape",
+                                tint = if (showColorStyleStrip) Color.White else accent.primary,
+                                modifier = Modifier.size(15.dp)
                             )
+                        }
+
+                        // Swap Joystick <-> Trackpad Icon Button
+                        if (selectedWidget.resolvedType.isSwappableStickOrPad) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .neumorphicRaised(
+                                        cornerRadius = 16.dp,
+                                        elevation = 3.dp,
+                                        accentFill = accent.primary
+                                    )
+                                    .clip(CircleShape)
+                                    .clickable { onSwapJoystickAndTrackpad(selectedWidget) }
+                                    .testTag("hud_swap_stick_trackpad"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SwapHoriz,
+                                    contentDescription = "Swap Stick or Trackpad",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
 
                         // Cycle Trackpad Shape Icon Button
@@ -804,46 +1185,151 @@ fun ControllerDeckScreen(
                         )
 
                         // Interchange Position Icon Toggle
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .neumorphicRaised(
-                                    cornerRadius = 16.dp,
-                                    elevation = 3.dp,
-                                    accentFill = if (showInterchangeStrip) accent.primary else null
-                                )
-                                .clip(CircleShape)
-                                .clickable { showInterchangeStrip = !showInterchangeStrip },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CompareArrows,
-                                contentDescription = "Interchange Positions",
-                                tint = if (showInterchangeStrip) Color.White else accent.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-
-                        if (widgets.size > 4) {
+                        if (widgets.size > 1) {
                             Box(
                                 modifier = Modifier
                                     .size(32.dp)
-                                    .neumorphicRaised(cornerRadius = 16.dp, elevation = 3.dp)
+                                    .neumorphicRaised(
+                                        cornerRadius = 16.dp,
+                                        elevation = 3.dp,
+                                        accentFill = if (showInterchangeStrip) accent.primary else null
+                                    )
                                     .clip(CircleShape)
-                                    .clickable { onDeleteWidget(selectedWidget.id) },
+                                    .clickable { showInterchangeStrip = !showInterchangeStrip },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.DeleteOutline,
-                                    contentDescription = "Delete Control",
-                                    tint = InkSecondary,
-                                    modifier = Modifier.size(15.dp)
+                                    imageVector = Icons.Default.CompareArrows,
+                                    contentDescription = "Interchange Positions",
+                                    tint = if (showInterchangeStrip) Color.White else accent.primary,
+                                    modifier = Modifier.size(16.dp)
                                 )
+                            }
+                        }
+
+                        // Delete Selected Control (always available so user can remove any control)
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .neumorphicRaised(cornerRadius = 16.dp, elevation = 3.dp)
+                                .clip(CircleShape)
+                                .clickable { onDeleteWidget(selectedWidget.id) }
+                                .testTag("hud_delete_selected_widget"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete Control",
+                                tint = InkSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+
+                    // Color Swatch & Button Shape Strip
+                    AnimatedVisibility(visible = showColorStyleStrip) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            WIDGET_COLOR_SWATCHES.forEach { (hexVal, colorPreview) ->
+                                val isCurrentColor = selectedWidget.customColorHex == hexVal
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isCurrentColor) 24.dp else 19.dp)
+                                        .clip(CircleShape)
+                                        .background(if (hexVal == 0L) accent.primary else colorPreview)
+                                        .border(
+                                            width = if (isCurrentColor) 2.dp else 1.dp,
+                                            color = Color.White,
+                                            shape = CircleShape
+                                        )
+                                        .clickable {
+                                            onUpdateWidget(
+                                                selectedWidget.copy(customColorHex = hexVal)
+                                            )
+                                        }
+                                )
+                            }
+
+                            if (isButtonWidget) {
+                                val buttonShapes = listOf(
+                                    ControlWidgetType.KEYCAP_SOLID,
+                                    ControlWidgetType.KEYCAP_OUTLINE,
+                                    ControlWidgetType.CIRCULAR_WELL,
+                                    ControlWidgetType.PILL_INDICATOR
+                                )
+                                buttonShapes.forEach { shapeType ->
+                                    val isCurrentShape = selectedWidget.resolvedType == shapeType
+                                    Box(
+                                        modifier = Modifier
+                                            .height(26.dp)
+                                            .neumorphicRaised(
+                                                cornerRadius = 13.dp,
+                                                elevation = 2.dp,
+                                                accentFill = if (isCurrentShape) accent.primary else null
+                                            )
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .clickable {
+                                                onUpdateWidget(
+                                                    selectedWidget.copy(widgetType = shapeType.name)
+                                                )
+                                            }
+                                            .padding(horizontal = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = shapeType.shortBadge,
+                                            fontFamily = SpaceGroteskFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 9.sp,
+                                            color = if (isCurrentShape) Color.White else InkPrimary
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
 
-                    AnimatedVisibility(visible = showInterchangeStrip) {
+                    // Multi-Button Combination Selector Strip for the selected custom button
+                    AnimatedVisibility(visible = isButtonWidget && showComboPickerStrip) {
+                        val activeComboBindings = selectedWidget.resolvedComboBindings
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PcInputBinding.combinableBindings.forEach { bindingOption ->
+                                val isBound = activeComboBindings.contains(bindingOption)
+                                Box(
+                                    modifier = Modifier
+                                        .height(26.dp)
+                                        .neumorphicRaised(
+                                            cornerRadius = 13.dp,
+                                            elevation = 2.dp,
+                                            accentFill = if (isBound) accent.primary else null
+                                        )
+                                        .clip(RoundedCornerShape(13.dp))
+                                        .clickable {
+                                            onToggleComboBinding(selectedWidget, bindingOption)
+                                        }
+                                        .padding(horizontal = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = bindingOption.shortTag,
+                                        fontFamily = SpaceGroteskFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        color = if (isBound) Color.White else InkPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showInterchangeStrip && widgets.size > 1) {
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -877,10 +1363,9 @@ fun ControllerDeckScreen(
         }
     }
 
-    // 5. Full-Featured Landscape Settings Dialog Overlay
+    // 7. Full-Featured Landscape Settings Dialog Overlay
     if (isSettingsDialogOpen) {
         ControllerSettingsOverlayDialog(
-            profiles = profiles,
             activeProfile = activeProfile,
             widgets = widgets,
             savedHosts = savedHosts,
@@ -889,7 +1374,6 @@ fun ControllerDeckScreen(
             telemetry = telemetry,
             latestReport = latestReport,
             onDismiss = { isSettingsDialogOpen = false },
-            onSelectProfile = onSelectProfile,
             onSelectAccentTheme = onSelectAccentTheme,
             onToggleAmoledBlack = onToggleAmoledBlack,
             onToggleEngineActive = onToggleEngineActive,
@@ -900,7 +1384,15 @@ fun ControllerDeckScreen(
             onSwapJoystickAndTrackpad = onSwapJoystickAndTrackpad,
             onSwapAllSticksAndTrackpads = onSwapAllSticksAndTrackpads,
             onUpdateWidget = onUpdateWidget,
-            onAddWidget = onAddWidget,
+            onAddWidget = { type, bind, label, shape ->
+                onAddWidget(type, bind, label, shape)
+                isSettingsDialogOpen = false
+            },
+            onAddComboButton = { comboBindings, label, type ->
+                onAddComboButton(comboBindings, label, type)
+                onToggleEditMode(true)
+                isSettingsDialogOpen = false
+            },
             onResetLayout = onResetLayout,
             onToggleGyro = onToggleGyro,
             onRecenterGyro = onRecenterGyro,
@@ -981,7 +1473,6 @@ private fun CompactHudStepper(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ControllerSettingsOverlayDialog(
-    profiles: List<ControllerProfileEntity>,
     activeProfile: ControllerProfileEntity?,
     widgets: List<ControlWidgetEntity>,
     savedHosts: List<PairedPcHostEntity>,
@@ -990,7 +1481,6 @@ private fun ControllerSettingsOverlayDialog(
     telemetry: TransportTelemetryState,
     latestReport: GamepadHidReport,
     onDismiss: () -> Unit,
-    onSelectProfile: (Int) -> Unit,
     onSelectAccentTheme: (HardwareAccentTheme) -> Unit,
     onToggleAmoledBlack: (Boolean) -> Unit,
     onToggleEngineActive: (Boolean) -> Unit,
@@ -999,6 +1489,7 @@ private fun ControllerSettingsOverlayDialog(
     onSwapAllSticksAndTrackpads: () -> Unit,
     onUpdateWidget: (ControlWidgetEntity) -> Unit,
     onAddWidget: (ControlWidgetType, PcInputBinding, String, TrackpadShape) -> Unit,
+    onAddComboButton: (List<PcInputBinding>, String, ControlWidgetType) -> Unit,
     onResetLayout: () -> Unit,
     onToggleGyro: (Boolean) -> Unit,
     onRecenterGyro: () -> Unit,
@@ -1022,6 +1513,9 @@ private fun ControllerSettingsOverlayDialog(
     val isAmoled = LocalAmoledBlackMode.current
     var currentSection by rememberSaveable {
         mutableStateOf(SettingsModalSection.TEMPLATES_AND_LAYOUT)
+    }
+    var builderComboSelection by remember {
+        mutableStateOf(listOf(PcInputBinding.XINPUT_LB, PcInputBinding.XINPUT_RB))
     }
 
     Dialog(
@@ -1072,7 +1566,7 @@ private fun ControllerSettingsOverlayDialog(
                         }
                         Column {
                             Text(
-                                text = activeProfile?.name ?: "TactilePad",
+                                text = "TactilePad (${widgets.size} Controls)",
                                 fontFamily = SpaceGroteskFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp,
@@ -1193,47 +1687,113 @@ private fun ControllerSettingsOverlayDialog(
                                     onSetGyroInvertAxes = onSetGyroInvertAxes
                                 )
 
-                                // Compact Template Selector Row
-                                Row(
+                                // Custom Multi-Button Combination Creator Card
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        .neumorphicRaised(cornerRadius = 20.dp, elevation = 5.dp)
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    profiles.forEach { profile ->
-                                        val isSelected = profile.id == activeProfile?.id
-                                        Row(
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "CUSTOM COMBO BUTTON (${PcInputBinding.formatComboLabel(builderComboSelection)})",
+                                            fontFamily = SpaceGroteskFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp,
+                                            color = accent.primary
+                                        )
+
+                                        Box(
                                             modifier = Modifier
-                                                .height(42.dp)
+                                                .height(34.dp)
                                                 .neumorphicRaised(
-                                                    cornerRadius = 21.dp,
-                                                    elevation = 4.dp,
-                                                    accentFill = if (isSelected) accent.primary else null
+                                                    cornerRadius = 17.dp,
+                                                    elevation = 3.dp,
+                                                    accentFill = accent.primary
                                                 )
-                                                .clip(RoundedCornerShape(21.dp))
-                                                .clickable { onSelectProfile(profile.id) }
-                                                .padding(horizontal = 14.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                .clip(RoundedCornerShape(17.dp))
+                                                .clickable {
+                                                    onAddComboButton(
+                                                        builderComboSelection,
+                                                        PcInputBinding.formatComboLabel(builderComboSelection),
+                                                        ControlWidgetType.KEYCAP_SOLID
+                                                    )
+                                                }
+                                                .padding(horizontal = 12.dp)
+                                                .testTag("settings_spawn_combo_button"),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.SportsEsports,
-                                                contentDescription = null,
-                                                tint = if (isSelected) Color.White else accent.primary,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Text(
-                                                text = profile.resolvedTemplate.title,
-                                                fontFamily = SpaceGroteskFamily,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 12.sp,
-                                                color = if (isSelected) Color.White else InkPrimary
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Add,
+                                                    contentDescription = "Add Combo Button",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = "ADD ${PcInputBinding.formatComboLabel(builderComboSelection)}",
+                                                    fontFamily = SpaceGroteskFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 10.sp,
+                                                    color = Color.White
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        PcInputBinding.combinableBindings.forEach { bindingOption ->
+                                            val isSelected = builderComboSelection.contains(bindingOption)
+                                            Box(
+                                                modifier = Modifier
+                                                    .height(32.dp)
+                                                    .neumorphicRaised(
+                                                        cornerRadius = 16.dp,
+                                                        elevation = 2.dp,
+                                                        accentFill = if (isSelected) accent.primary else null
+                                                    )
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .clickable {
+                                                        val next = builderComboSelection.toMutableList()
+                                                        if (next.contains(bindingOption)) {
+                                                            if (next.size > 1) {
+                                                                next.remove(bindingOption)
+                                                            }
+                                                        } else {
+                                                            next.add(bindingOption)
+                                                        }
+                                                        builderComboSelection = next
+                                                    }
+                                                    .padding(horizontal = 10.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = bindingOption.shortTag,
+                                                    fontFamily = SpaceGroteskFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.sp,
+                                                    color = if (isSelected) Color.White else InkPrimary
+                                                )
+                                            }
                                         }
                                     }
                                 }
 
-                                // Quick Action Icon Bar: Edit Deck • Swap Sticks/Pads • Reset Deck • Spawn Controls
+                                // Quick Action Icon Bar: Edit Deck • Swap Sticks/Pads • Clear Deck • Spawn Any Control
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1265,7 +1825,7 @@ private fun ControllerSettingsOverlayDialog(
                                                 modifier = Modifier.size(15.dp)
                                             )
                                             Text(
-                                                text = "EDIT",
+                                                text = "EDIT LAYOUT",
                                                 fontFamily = SpaceGroteskFamily,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 11.sp,
@@ -1279,7 +1839,7 @@ private fun ControllerSettingsOverlayDialog(
                                             .height(40.dp)
                                             .neumorphicRaised(cornerRadius = 20.dp, elevation = 4.dp)
                                             .clip(RoundedCornerShape(20.dp))
-                                            .clickable { onSwapAllSticksAndTrackpads() }
+                                            .clickable { onResetLayout() }
                                             .padding(horizontal = 14.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -1288,13 +1848,13 @@ private fun ControllerSettingsOverlayDialog(
                                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Default.SwapHoriz,
-                                                contentDescription = "Swap Sticks and Trackpads",
-                                                tint = accent.primary,
+                                                imageVector = Icons.Default.RestartAlt,
+                                                contentDescription = "Clear Layout",
+                                                tint = InkSecondary,
                                                 modifier = Modifier.size(16.dp)
                                             )
                                             Text(
-                                                text = "STICK⇄PAD",
+                                                text = "CLEAR SCREEN",
                                                 fontFamily = SpaceGroteskFamily,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 11.sp,
@@ -1303,38 +1863,20 @@ private fun ControllerSettingsOverlayDialog(
                                         }
                                     }
 
-                                    Box(
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .neumorphicRaised(cornerRadius = 20.dp, elevation = 4.dp)
-                                            .clip(CircleShape)
-                                            .clickable { onResetLayout() },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.RestartAlt,
-                                            contentDescription = "Reset Layout",
-                                            tint = InkSecondary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-
-                                    val spawnOptions = listOf(
-                                        Triple(ControlWidgetType.TOUCH_TRACKPAD, PcInputBinding.RIGHT_STICK_XY, "PAD"),
-                                        Triple(ControlWidgetType.THUMB_JOYSTICK, PcInputBinding.LEFT_STICK_XY, "STK"),
-                                        Triple(ControlWidgetType.CIRCULAR_WELL, PcInputBinding.XINPUT_A, "BTN"),
-                                        Triple(ControlWidgetType.PILL_INDICATOR, PcInputBinding.XINPUT_LB, "BMP"),
-                                        Triple(ControlWidgetType.ROTARY_ENCODER, PcInputBinding.ROTARY_DIAL_AXIS, "DIAL"),
-                                        Triple(ControlWidgetType.ANALOG_FADER, PcInputBinding.AXIS_R2_TRIGGER, "R2")
-                                    )
-                                    spawnOptions.forEach { (type, bind, tag) ->
+                                    (QUICK_ANALOG_SPAWN_OPTIONS + QUICK_BUTTON_SPAWN_OPTIONS).forEach { opt ->
+                                        val tagText = when (opt.type) {
+                                            ControlWidgetType.TOUCH_TRACKPAD -> "${opt.label} PAD"
+                                            ControlWidgetType.THUMB_JOYSTICK -> "${opt.label} STICK"
+                                            ControlWidgetType.ANALOG_FADER -> "${opt.label} SLIDER"
+                                            else -> opt.label.uppercase()
+                                        }
                                         Box(
                                             modifier = Modifier
                                                 .height(36.dp)
                                                 .neumorphicRaised(cornerRadius = 18.dp, elevation = 3.dp)
                                                 .clip(RoundedCornerShape(18.dp))
                                                 .clickable {
-                                                    onAddWidget(type, bind, tag, TrackpadShape.ROUNDED_SQUARE)
+                                                    onAddWidget(opt.type, opt.binding, opt.label, opt.shape)
                                                 }
                                                 .padding(horizontal = 10.dp),
                                             contentAlignment = Alignment.Center
@@ -1350,7 +1892,7 @@ private fun ControllerSettingsOverlayDialog(
                                                     modifier = Modifier.size(13.dp)
                                                 )
                                                 Text(
-                                                    text = type.shortBadge,
+                                                    text = tagText,
                                                     fontFamily = SpaceGroteskFamily,
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 10.sp,

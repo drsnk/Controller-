@@ -351,7 +351,72 @@ class ControllerViewModel(application: Application) : AndroidViewModel(applicati
     ) {
         val profileId = activeProfile.value?.id ?: return
         viewModelScope.launch {
-            repository.addCustomWidget(profileId, type, binding, label, trackpadShape)
+            val newId = repository.addCustomWidget(profileId, type, binding, label, trackpadShape)
+            _liveInputs.value = _liveInputs.value.copy(
+                isLayoutEditMode = true,
+                selectedEditWidgetId = newId
+            )
+            appendInputLog(
+                widgetLabel = label.ifBlank { binding.shortTag },
+                bindingTag = type.shortBadge,
+                rawDeflection = "ADDED",
+                curvedOutput = binding.shortTag,
+                hexByteSummary = "SPAWNED"
+            )
+        }
+    }
+
+    fun addComboButtonToActiveProfile(
+        comboBindings: List<PcInputBinding>,
+        customLabel: String = "",
+        type: ControlWidgetType = ControlWidgetType.KEYCAP_SOLID
+    ) {
+        val profileId = activeProfile.value?.id ?: return
+        viewModelScope.launch {
+            val newId = repository.addComboWidget(
+                profileId = profileId,
+                type = type,
+                comboBindings = comboBindings,
+                customLabel = customLabel
+            )
+            _liveInputs.value = _liveInputs.value.copy(
+                isLayoutEditMode = true,
+                selectedEditWidgetId = newId
+            )
+            appendInputLog(
+                widgetLabel = customLabel.ifBlank { PcInputBinding.formatComboLabel(comboBindings) },
+                bindingTag = "COMBO+",
+                rawDeflection = "${comboBindings.size} BTNS",
+                curvedOutput = PcInputBinding.formatComboLabel(comboBindings),
+                hexByteSummary = "SPAWNED"
+            )
+        }
+    }
+
+    fun toggleComboBindingOnWidget(
+        widget: ControlWidgetEntity,
+        targetBinding: PcInputBinding
+    ) {
+        val currentList = widget.resolvedComboBindings.toMutableList()
+        if (currentList.contains(targetBinding)) {
+            if (currentList.size > 1) {
+                currentList.remove(targetBinding)
+            }
+        } else {
+            // If toggling a combinable button onto a special toggle widget, replace the toggle binding
+            currentList.removeAll { !it.isCombinableButton }
+            currentList.add(targetBinding)
+        }
+        val nextCode = PcInputBinding.encodeComboCodes(currentList)
+        val nextLabel = PcInputBinding.formatComboLabel(currentList)
+        viewModelScope.launch {
+            repository.updateWidget(
+                widget.copy(
+                    bindingCode = nextCode,
+                    label = nextLabel,
+                    subLabel = if (currentList.size > 1) "COMBO" else widget.subLabel
+                )
+            )
         }
     }
 
@@ -444,10 +509,10 @@ class ControllerViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun onButtonPressStateChanged(widget: ControlWidgetEntity, pressed: Boolean) {
-        val binding = widget.resolvedBinding
+        val bindings = widget.resolvedComboBindings
 
-        // 1. On-Deck "Turbo on/off" Toggle Button
-        if (binding == PcInputBinding.TOGGLE_TURBO) {
+        // 1. Check for On-Deck "Turbo on/off" or "Aim assist on/off" Toggles
+        if (bindings.size == 1 && bindings.first() == PcInputBinding.TOGGLE_TURBO) {
             if (pressed) {
                 val nextTurbo = !_liveInputs.value.turboOverdriveEnabled
                 _liveInputs.value = _liveInputs.value.copy(turboOverdriveEnabled = nextTurbo)
@@ -465,8 +530,7 @@ class ControllerViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        // 2. On-Deck "Aim assist on/off" Toggle Button
-        if (binding == PcInputBinding.TOGGLE_AIM_ASSIST) {
+        if (bindings.size == 1 && bindings.first() == PcInputBinding.TOGGLE_AIM_ASSIST) {
             if (pressed) {
                 val nextAimAssist = !_liveInputs.value.aimAssistEnabled
                 _liveInputs.value = _liveInputs.value.copy(aimAssistEnabled = nextAimAssist)
@@ -481,71 +545,74 @@ class ControllerViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        if (binding == PcInputBinding.AXIS_L2_TRIGGER) {
-            _liveInputs.value = _liveInputs.value.copy(leftTriggerNorm = if (pressed) 1.0f else 0.0f)
-            syncInputsToTransport()
-            if (pressed) {
-                appendInputLog(widget.label, "L2_AXIS", "1.00", "255 FULL", "0xFF")
+        // 2. Evaluate Single or Multi-Button Combination bindings simultaneously
+        var comboButtonMask = 0
+        var comboDpadMask = 0
+        var hasL2Trigger = false
+        var hasR2Trigger = false
+
+        bindings.forEach { binding ->
+            when {
+                binding == PcInputBinding.AXIS_L2_TRIGGER -> hasL2Trigger = true
+                binding == PcInputBinding.AXIS_R2_TRIGGER -> hasR2Trigger = true
+                binding.isDpad -> comboDpadMask = comboDpadMask or binding.bitMask
+                binding.bitMask != 0 -> comboButtonMask = comboButtonMask or binding.bitMask
             }
-            return
-        }
-        if (binding == PcInputBinding.AXIS_R2_TRIGGER) {
-            _liveInputs.value = _liveInputs.value.copy(rightTriggerNorm = if (pressed) 1.0f else 0.0f)
-            syncInputsToTransport()
-            if (pressed) {
-                appendInputLog(widget.label, "R2_AXIS", "1.00", "255 FULL", "0xFF")
-            }
-            return
         }
 
-        val maskBit = binding.bitMask
-        val isDpadButton = binding == PcInputBinding.DPAD_UP ||
-            binding == PcInputBinding.DPAD_DOWN ||
-            binding == PcInputBinding.DPAD_LEFT ||
-            binding == PcInputBinding.DPAD_RIGHT
-
-        if (isDpadButton) {
-            val curDpad = _liveInputs.value.dpadMask
-            val nextDpad = if (pressed) (curDpad or maskBit) else (curDpad and maskBit.inv())
-            _liveInputs.value = _liveInputs.value.copy(dpadMask = nextDpad)
-            syncInputsToTransport()
-            if (pressed) {
-                appendInputLog(
-                    widgetLabel = widget.label,
-                    bindingTag = binding.shortTag,
-                    rawDeflection = "1.00 (DOWN)",
-                    curvedOutput = "DPAD ${binding.shortTag}",
-                    hexByteSummary = "MASK 0x%04X".format(_liveInputs.value.activeButtonMask or nextDpad)
-                )
-            }
-            return
-        }
-
-        val currentMask = _liveInputs.value.activeButtonMask
-        val updatedMask = if (pressed) {
-            currentMask or maskBit
+        val cur = _liveInputs.value
+        val updatedButtonMask = if (pressed) {
+            cur.activeButtonMask or comboButtonMask
         } else {
-            currentMask and maskBit.inv()
+            cur.activeButtonMask and comboButtonMask.inv()
+        }
+        val updatedDpadMask = if (pressed) {
+            cur.dpadMask or comboDpadMask
+        } else {
+            cur.dpadMask and comboDpadMask.inv()
+        }
+        val updatedL2 = if (hasL2Trigger) {
+            if (pressed) 1.0f else 0.0f
+        } else {
+            cur.leftTriggerNorm
+        }
+        val updatedR2 = if (hasR2Trigger) {
+            if (pressed) 1.0f else 0.0f
+        } else {
+            cur.rightTriggerNorm
         }
 
-        _liveInputs.value = _liveInputs.value.copy(activeButtonMask = updatedMask)
+        _liveInputs.value = cur.copy(
+            activeButtonMask = updatedButtonMask,
+            dpadMask = updatedDpadMask,
+            leftTriggerNorm = updatedL2,
+            rightTriggerNorm = updatedR2
+        )
         syncInputsToTransport()
 
+        val comboTag = PcInputBinding.formatComboLabel(bindings)
         if (pressed) {
             appendInputLog(
                 widgetLabel = widget.label,
-                bindingTag = binding.shortTag,
-                rawDeflection = "1.00 (DOWN)",
+                bindingTag = comboTag,
+                rawDeflection = if (bindings.size > 1) "COMBO (${bindings.size})" else "1.00 (DOWN)",
                 curvedOutput = if (widget.turboEnabled && _liveInputs.value.turboOverdriveEnabled) {
                     "TURBO ${widget.turboRateHz}Hz"
+                } else if (bindings.size > 1) {
+                    "MULTI: $comboTag"
                 } else {
                     "DIGITAL ON"
                 },
-                hexByteSummary = "MASK 0x%04X".format(updatedMask or _liveInputs.value.dpadMask)
+                hexByteSummary = "MASK 0x%04X".format(updatedButtonMask or updatedDpadMask)
             )
         }
 
-        if (pressed && widget.turboEnabled && _liveInputs.value.turboOverdriveEnabled && maskBit != 0) {
+        if (
+            pressed &&
+            widget.turboEnabled &&
+            _liveInputs.value.turboOverdriveEnabled &&
+            (comboButtonMask != 0 || comboDpadMask != 0)
+        ) {
             turboJob?.cancel()
             turboJob = viewModelScope.launch {
                 val halfPeriodMs = (500L / widget.turboRateHz.coerceIn(5, 30)).coerceAtLeast(16L)
@@ -553,9 +620,21 @@ class ControllerViewModel(application: Application) : AndroidViewModel(applicati
                 while (isActive) {
                     delay(halfPeriodMs)
                     pulseOn = !pulseOn
-                    val base = _liveInputs.value.activeButtonMask
-                    val pulsed = if (pulseOn) (base or maskBit) else (base and maskBit.inv())
-                    _liveInputs.value = _liveInputs.value.copy(activeButtonMask = pulsed)
+                    val base = _liveInputs.value
+                    val pulsedButtons = if (pulseOn) {
+                        base.activeButtonMask or comboButtonMask
+                    } else {
+                        base.activeButtonMask and comboButtonMask.inv()
+                    }
+                    val pulsedDpad = if (pulseOn) {
+                        base.dpadMask or comboDpadMask
+                    } else {
+                        base.dpadMask and comboDpadMask.inv()
+                    }
+                    _liveInputs.value = base.copy(
+                        activeButtonMask = pulsedButtons,
+                        dpadMask = pulsedDpad
+                    )
                     syncInputsToTransport()
                 }
             }
